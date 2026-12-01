@@ -34,6 +34,97 @@ const createEmptyMember = () => ({
   documentName: ''
 });
 
+const createEmptySongSlot = (initialTitle = '', customDetail = null, allSongs = []) => {
+  if (customDetail) {
+    return {
+      mode: 'custom',
+      searchKeyword: '',
+      selectedTitle: '',
+      customTitle: customDetail.title || initialTitle || '',
+      customGenre: customDetail.genre || '',
+      customDuration: customDetail.duration || ''
+    };
+  }
+
+  const trimmed = (initialTitle || '').trim();
+  const isRegistered = trimmed && allSongs.some((s) => s.title === trimmed);
+
+  if (trimmed && !isRegistered) {
+    return {
+      mode: 'custom',
+      searchKeyword: '',
+      selectedTitle: '',
+      customTitle: trimmed,
+      customGenre: '',
+      customDuration: ''
+    };
+  }
+
+  return {
+    mode: 'select',
+    searchKeyword: '',
+    selectedTitle: isRegistered ? trimmed : '',
+    customTitle: '',
+    customGenre: '',
+    customDuration: ''
+  };
+};
+
+// ==========================================
+// 「もしかして」候補算出ヘルパー（AI不使用・軽量）
+// ==========================================
+const normalizeForMatch = (str = '') => {
+  const katakanaToHiragana = str.replace(/[\u30a1-\u30f6]/g, (ch) =>
+    String.fromCharCode(ch.charCodeAt(0) - 0x60)
+  );
+  return katakanaToHiragana
+    .toLowerCase()
+    .replace(/[\s ・\-_／/()（）【】「」『』.,!！?？&＆'’"“”]/g, '');
+};
+
+const getBigrams = (str) => {
+  if (str.length < 2) return new Set(str ? [str] : []);
+  const set = new Set();
+  for (let i = 0; i < str.length - 1; i++) {
+    set.add(str.slice(i, i + 2));
+  }
+  return set;
+};
+
+const calcSimilarity = (a, b) => {
+  const na = normalizeForMatch(a);
+  const nb = normalizeForMatch(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  if (nb.includes(na) || na.includes(nb)) {
+    return (Math.min(na.length, nb.length) / Math.max(na.length, nb.length)) * 0.9 + 0.1;
+  }
+
+  const setA = getBigrams(na);
+  const setB = getBigrams(nb);
+  let intersection = 0;
+  setA.forEach((bg) => {
+    if (setB.has(bg)) intersection += 1;
+  });
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+};
+
+const findSimilarSongs = (inputTitle, allSongs, limit = 3) => {
+  const trimmed = (inputTitle || '').trim();
+  if (trimmed.length < 2) return [];
+
+  return allSongs
+    .map((song) => ({
+      song,
+      score: calcSimilarity(trimmed, song.title || '')
+    }))
+    .filter((item) => item.score >= 0.28)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((item) => item.song);
+};
+
 const EventDetailPage = () => {
   const { eventId } = useParams();
   const navigate = useNavigate();
@@ -42,7 +133,10 @@ const EventDetailPage = () => {
   const [teams, setTeams] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  // イベント編集モーダル（新規作成と同じフル項目に拡張）
+  // エントリー一覧の検索キーワード
+  const [teamSearchKeyword, setTeamSearchKeyword] = useState('');
+
+  // イベント編集モーダル
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editFormData, setEditFormData] = useState({
     name: '', prefecture: '東京都', location: '', isPublic: true,
@@ -60,25 +154,30 @@ const EventDetailPage = () => {
   const [selectedLid, setSelectedLid] = useState('');
   const [instructorSearchKeyword, setInstructorSearchKeyword] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
-  
+
   const [teamName, setTeamName] = useState('');
   const [teamKana, setTeamKana] = useState('');
   const [members, setMembers] = useState([createEmptyMember()]);
   const [profileText, setProfileText] = useState('');
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
 
-  // 楽曲検索用キーワード（第1〜第3希望それぞれ）
-  const [songSearch1, setSongSearch1] = useState('');
-  const [songSearch2, setSongSearch2] = useState('');
-  const [songSearch3, setSongSearch3] = useState('');
-
-  // 希望曲 ＆ 要望
-  const [requestedSong1, setRequestedSong1] = useState('');
-  const [requestedSong2, setRequestedSong2] = useState('');
-  const [requestedSong3, setRequestedSong3] = useState('');
+  // 第1〜第3希望曲スロット（追加用）
+  const [songSlots, setSongSlots] = useState([
+    createEmptySongSlot(),
+    createEmptySongSlot(),
+    createEmptySongSlot()
+  ]);
   const [remarks, setRemarks] = useState('');
-
   const [submittingTeam, setSubmittingTeam] = useState(false);
+
+  // 管理者によるエントリーチーム編集モーダル関連
+  const [editingTeam, setEditingTeam] = useState(null);
+  const [editSongSlots, setEditSongSlots] = useState([
+    createEmptySongSlot(),
+    createEmptySongSlot(),
+    createEmptySongSlot()
+  ]);
+  const [savingEditTeam, setSavingEditTeam] = useState(false);
 
   const fetchEventAndTeams = async () => {
     try {
@@ -93,9 +192,9 @@ const EventDetailPage = () => {
 
       const teamsRef = collection(db, 'events', eventId, 'teams');
       const teamsSnap = await getDocs(teamsRef);
-      const teamList = teamsSnap.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data()
+      const teamList = teamsSnap.docs.map((d) => ({
+        id: d.id,
+        ...d.data()
       }));
       setTeams(teamList);
 
@@ -144,7 +243,7 @@ const EventDetailPage = () => {
     }
     const targetT = instructorTemplates.find(t => t.id === tId);
     if (targetT) {
-      setTeamName(targetT.name || '');
+      setTeamName(targetT.teamName || targetT.name || '');
       setTeamKana(targetT.kana || '');
       setMembers(targetT.members && targetT.members.length > 0 ? targetT.members : [createEmptyMember()]);
       setProfileText(targetT.profileText || '');
@@ -178,6 +277,246 @@ const EventDetailPage = () => {
     const snapshot = await uploadBytes(storageRef, file);
     const url = await getDownloadURL(snapshot.ref);
     return { url, fileName: file.name };
+  };
+
+  // 楽曲スロット操作（追加フォーム用）
+  const updateSongSlot = (idx, patch) => {
+    setSongSlots((prev) =>
+      prev.map((slot, i) => (i === idx ? { ...slot, ...patch } : slot))
+    );
+  };
+
+  const handleSwitchToCustom = (idx) => {
+    const currentSlot = songSlots[idx];
+    const initialTitle = currentSlot.customTitle || currentSlot.searchKeyword || '';
+    updateSongSlot(idx, {
+      mode: 'custom',
+      selectedTitle: '',
+      customTitle: initialTitle
+    });
+  };
+
+  const handleSwitchToSelect = (idx, prefillSearch = '') => {
+    updateSongSlot(idx, {
+      mode: 'select',
+      searchKeyword: prefillSearch,
+      selectedTitle: '',
+      customTitle: '',
+      customGenre: '',
+      customDuration: ''
+    });
+  };
+
+  const handlePickSuggestionSong = (idx, songObj) => {
+    updateSongSlot(idx, {
+      mode: 'select',
+      searchKeyword: songObj.title || '',
+      selectedTitle: songObj.title || '',
+      customTitle: '',
+      customGenre: '',
+      customDuration: ''
+    });
+  };
+
+  const getResolvedSongValue = (slot) => {
+    if (slot.mode === 'custom') {
+      return (slot.customTitle || '').trim();
+    }
+    return (slot.selectedTitle || '').trim();
+  };
+
+  // 楽曲スロット操作（編集モーダル用）
+  const updateEditSongSlot = (idx, patch) => {
+    setEditSongSlots((prev) =>
+      prev.map((slot, i) => (i === idx ? { ...slot, ...patch } : slot))
+    );
+  };
+
+  const handleEditSwitchToCustom = (idx) => {
+    const currentSlot = editSongSlots[idx];
+    const initialTitle = currentSlot.customTitle || currentSlot.searchKeyword || currentSlot.selectedTitle || '';
+    updateEditSongSlot(idx, {
+      mode: 'custom',
+      selectedTitle: '',
+      customTitle: initialTitle
+    });
+  };
+
+  const handleEditSwitchToSelect = (idx, prefillSearch = '') => {
+    updateEditSongSlot(idx, {
+      mode: 'select',
+      searchKeyword: prefillSearch,
+      selectedTitle: '',
+      customTitle: '',
+      customGenre: '',
+      customDuration: ''
+    });
+  };
+
+  const handleEditPickSuggestionSong = (idx, songObj) => {
+    updateEditSongSlot(idx, {
+      mode: 'select',
+      searchKeyword: songObj.title || '',
+      selectedTitle: songObj.title || '',
+      customTitle: '',
+      customGenre: '',
+      customDuration: ''
+    });
+  };
+
+  // エントリーチーム編集モーダルを開く
+  const handleOpenEditTeamModal = (team) => {
+    const details = Array.isArray(team.customSongDetails) ? team.customSongDetails : [];
+    const findDetail = (priority) => details.find((d) => Number(d.priority) === priority) || null;
+
+    setEditingTeam({
+      ...team,
+      teamName: team.teamName || team.name || '',
+      kana: team.kana || '',
+      profileText: team.profileText || '',
+      remarks: team.remarks || '',
+      members:
+        Array.isArray(team.members) && team.members.length > 0
+          ? team.members.map((m) => ({
+              name: m.name || '',
+              kana: m.kana || '',
+              memberNo: m.memberNo || '',
+              isUnder18: Boolean(m.isUnder18),
+              documentFile: null,
+              documentUrl: m.documentUrl || '',
+              documentName: m.documentName || ''
+            }))
+          : [createEmptyMember()]
+    });
+
+    setEditSongSlots([
+      createEmptySongSlot(team.requestedSong1 || '', findDetail(1), songs),
+      createEmptySongSlot(team.requestedSong2 || '', findDetail(2), songs),
+      createEmptySongSlot(team.requestedSong3 || '', findDetail(3), songs)
+    ]);
+  };
+
+  const handleEditTeamMemberChange = (index, field, value) => {
+    setEditingTeam((prev) => {
+      if (!prev) return prev;
+      const updated = [...prev.members];
+      updated[index] = { ...updated[index], [field]: value };
+      if (field === 'isUnder18' && !value) {
+        updated[index].documentFile = null;
+        updated[index].documentUrl = '';
+        updated[index].documentName = '';
+      }
+      return { ...prev, members: updated };
+    });
+  };
+
+  const handleAddEditTeamMember = () => {
+    if (!editingTeam) return;
+    if (editingTeam.members.length >= 15) return alert('メンバーは最大15名までです。');
+    setEditingTeam({
+      ...editingTeam,
+      members: [...editingTeam.members, createEmptyMember()]
+    });
+  };
+
+  const handleRemoveEditTeamMember = (index) => {
+    if (!editingTeam) return;
+    if (editingTeam.members.length <= 1) return alert('最低1名のメンバーが必要です。');
+    setEditingTeam({
+      ...editingTeam,
+      members: editingTeam.members.filter((_, idx) => idx !== index)
+    });
+  };
+
+  const handleSaveEditedTeam = async (e) => {
+    e.preventDefault();
+    if (!editingTeam) return;
+    if (!(editingTeam.teamName || '').trim()) return alert('チーム名を入力してください。');
+    if ((editingTeam.profileText || '').length > 150) {
+      return alert('チームプロフィールは150文字以内で入力してください。');
+    }
+
+    for (let i = 0; i < editingTeam.members.length; i++) {
+      const m = editingTeam.members[i];
+      if (!m.name.trim()) return alert(`${i + 1}人目のメンバー名を入力してください。`);
+      if (m.isUnder18 && !m.documentFile && !m.documentUrl) {
+        return alert(`${i + 1}人目（${m.name}）は18歳以下ですが、証明書類が未登録です。アップロードしてください。`);
+      }
+    }
+
+    const s1 = getResolvedSongValue(editSongSlots[0]);
+    const s2 = getResolvedSongValue(editSongSlots[1]);
+    const s3 = getResolvedSongValue(editSongSlots[2]);
+
+    if (!s1 || !s2 || !s3) {
+      return alert('第1希望〜第3希望の楽曲をすべて選択（または自由入力）してください。');
+    }
+    if (s1 === s2 || s1 === s3 || s2 === s3) {
+      return alert('同じ曲を重複して選択することはできません。');
+    }
+
+    try {
+      setSavingEditTeam(true);
+      const today = new Date().toISOString().split('T')[0];
+      const ownerLid = editingTeam.leaderLid || 'admin';
+
+      const formattedMembers = [];
+      for (const m of editingTeam.members) {
+        let docUrl = m.documentUrl || '';
+        let docName = m.documentName || '';
+        if (m.isUnder18 && m.documentFile) {
+          const uploaded = await uploadProofDocument(m.documentFile, ownerLid);
+          docUrl = uploaded.url;
+          docName = uploaded.fileName;
+        }
+        formattedMembers.push({
+          name: m.name.trim(),
+          kana: (m.kana || '').trim(),
+          memberNo: (m.memberNo || '').trim(),
+          isUnder18: Boolean(m.isUnder18),
+          documentUrl: docUrl,
+          documentName: docName
+        });
+      }
+
+      const hasUnder18 = formattedMembers.some((m) => m.isUnder18);
+      const customSongDetails = editSongSlots
+        .map((slot, index) => {
+          if (slot.mode !== 'custom') return null;
+          return {
+            priority: index + 1,
+            title: (slot.customTitle || '').trim(),
+            genre: (slot.customGenre || '').trim(),
+            duration: (slot.customDuration || '').trim()
+          };
+        })
+        .filter(Boolean);
+
+      const teamDocRef = doc(db, 'events', eventId, 'teams', editingTeam.id);
+      await updateDoc(teamDocRef, {
+        teamName: editingTeam.teamName.trim(),
+        kana: (editingTeam.kana || '').trim(),
+        members: formattedMembers,
+        memberCount: formattedMembers.length,
+        hasUnder18,
+        profileText: (editingTeam.profileText || '').trim(),
+        requestedSong1: s1,
+        requestedSong2: s2,
+        requestedSong3: s3,
+        customSongDetails,
+        remarks: (editingTeam.remarks || '').trim(),
+        updatedAt: today
+      });
+
+      setEditingTeam(null);
+      fetchEventAndTeams();
+      alert('チーム情報を更新しました！');
+    } catch (error) {
+      console.error('エントリーチーム更新エラー:', error);
+      alert('更新に失敗しました。');
+    } finally {
+      setSavingEditTeam(false);
+    }
   };
 
   const handleOpenEditModal = () => {
@@ -232,12 +571,11 @@ const EventDetailPage = () => {
     setMembers([createEmptyMember()]);
     setProfileText('');
     setSaveAsTemplate(false);
-    setRequestedSong1('');
-    setRequestedSong2('');
-    setRequestedSong3('');
-    setSongSearch1('');
-    setSongSearch2('');
-    setSongSearch3('');
+    setSongSlots([
+      createEmptySongSlot(),
+      createEmptySongSlot(),
+      createEmptySongSlot()
+    ]);
     setRemarks('');
     setIsAddTeamModalOpen(true);
   };
@@ -246,10 +584,15 @@ const EventDetailPage = () => {
     e.preventDefault();
     if (!selectedLid) return alert('代表者を選択してください。');
     if (!teamName.trim()) return alert('チーム名を入力してください。');
-    if (!requestedSong1 || !requestedSong2 || !requestedSong3) {
-      return alert('第1希望〜第3希望の楽曲をすべて選択してください。');
+
+    const s1 = getResolvedSongValue(songSlots[0]);
+    const s2 = getResolvedSongValue(songSlots[1]);
+    const s3 = getResolvedSongValue(songSlots[2]);
+
+    if (!s1 || !s2 || !s3) {
+      return alert('第1希望〜第3希望の楽曲をすべて選択（または自由入力）してください。');
     }
-    if (requestedSong1 === requestedSong2 || requestedSong1 === requestedSong3 || requestedSong2 === requestedSong3) {
+    if (s1 === s2 || s1 === s3 || s2 === s3) {
       return alert('同じ曲を重複して選択することはできません。');
     }
 
@@ -279,17 +622,30 @@ const EventDetailPage = () => {
 
       const hasUnder18 = formattedMembers.some(m => m.isUnder18);
 
+      const customSongDetails = songSlots
+        .map((slot, index) => {
+          if (slot.mode !== 'custom') return null;
+          return {
+            priority: index + 1,
+            title: (slot.customTitle || '').trim(),
+            genre: (slot.customGenre || '').trim(),
+            duration: (slot.customDuration || '').trim()
+          };
+        })
+        .filter(Boolean);
+
       const teamPayload = {
-        name: teamName.trim(),
+        teamName: teamName.trim(),
         kana: teamKana.trim(),
         leaderLid: selectedLid,
         leaderName: leaderObj?.name || '',
         members: formattedMembers,
         memberCount: formattedMembers.length,
         hasUnder18,
-        requestedSong1,
-        requestedSong2,
-        requestedSong3,
+        requestedSong1: s1,
+        requestedSong2: s2,
+        requestedSong3: s3,
+        customSongDetails,
         profileText: profileText.trim(),
         remarks: remarks.trim(),
         venue: '', section: '', order: '',
@@ -305,7 +661,7 @@ const EventDetailPage = () => {
 
       if (saveAsTemplate) {
         await addDoc(collection(db, 'instructors', selectedLid, 'teams'), {
-          name: teamName.trim(),
+          teamName: teamName.trim(),
           kana: teamKana.trim(),
           leaderLid: selectedLid,
           members: formattedMembers,
@@ -327,7 +683,8 @@ const EventDetailPage = () => {
     }
   };
 
-  const handleDeleteTeam = async (teamId, teamNameStr) => {
+  const handleDeleteTeam = async (e, teamId, teamNameStr) => {
+    e.stopPropagation();
     if (!window.confirm(`チーム「${teamNameStr}」のエントリーを削除してもよろしいですか？`)) return;
 
     try {
@@ -335,6 +692,9 @@ const EventDetailPage = () => {
       await updateDoc(doc(db, 'events', eventId), {
         teamCount: increment(-1)
       });
+      if (editingTeam?.id === teamId) {
+        setEditingTeam(null);
+      }
       alert('エントリーを削除しました。');
       fetchEventAndTeams();
     } catch (error) {
@@ -352,7 +712,7 @@ const EventDetailPage = () => {
   });
 
   const filterSongsByKeyword = (keyword) => {
-    const kw = keyword.trim().toLowerCase();
+    const kw = (keyword || '').trim().toLowerCase();
     if (!kw) return songs;
     return songs.filter(s =>
       (s.title || '').toLowerCase().includes(kw) ||
@@ -361,6 +721,32 @@ const EventDetailPage = () => {
       (s.zinOrMm || '').toLowerCase().includes(kw)
     );
   };
+
+  // エントリー一覧の絞り込み（チーム名・代表者・メンバー・希望曲）
+  const normalizedTeamSearchKw = teamSearchKeyword.trim().toLowerCase();
+  const displayedTeams = teams.filter((team) => {
+    if (!normalizedTeamSearchKw) return true;
+    const tName = (team.teamName || team.name || '').toLowerCase();
+    const tKana = (team.kana || '').toLowerCase();
+    const leaderName = (team.leaderName || '').toLowerCase();
+    const leaderLid = (team.leaderLid || '').toLowerCase();
+    const songsText = `${team.requestedSong1 || ''} ${team.requestedSong2 || ''} ${team.requestedSong3 || ''}`.toLowerCase();
+    const matchMember = (team.members || []).some(
+      (m) =>
+        (m.name || '').toLowerCase().includes(normalizedTeamSearchKw) ||
+        (m.kana || '').toLowerCase().includes(normalizedTeamSearchKw) ||
+        (m.memberNo || '').toLowerCase().includes(normalizedTeamSearchKw)
+    );
+
+    return (
+      tName.includes(normalizedTeamSearchKw) ||
+      tKana.includes(normalizedTeamSearchKw) ||
+      leaderName.includes(normalizedTeamSearchKw) ||
+      leaderLid.includes(normalizedTeamSearchKw) ||
+      songsText.includes(normalizedTeamSearchKw) ||
+      matchMember
+    );
+  });
 
   if (loading) {
     return <div style={{ padding: '30px', textAlign: 'center', color: '#64748b' }}>データを読み込んでいます...</div>;
@@ -406,9 +792,32 @@ const EventDetailPage = () => {
       <div style={styles.card}>
         <div style={styles.cardHeaderRow}>
           <div style={styles.entryCountHeader}>
-            <strong>現在のエントリー数:</strong> {teams.length} チーム
+            <strong>現在のエントリー数:</strong> {displayedTeams.length} チーム（全 {teams.length} チーム中）
+            <span style={{ fontSize: '0.82rem', color: '#64748b', marginLeft: '10px' }}>
+              （行をクリックでメンバー・プロフィール・希望楽曲を編集）
+            </span>
           </div>
-          <div style={{ display: 'flex', gap: '10px' }}>
+
+          <div style={styles.headerActionsRight}>
+            <div style={styles.searchBoxInline}>
+              <input
+                type="text"
+                value={teamSearchKeyword}
+                onChange={(e) => setTeamSearchKeyword(e.target.value)}
+                placeholder="チーム名・代表者・メンバー・曲で検索..."
+                style={styles.listSearchInput}
+              />
+              {teamSearchKeyword && (
+                <button
+                  type="button"
+                  onClick={() => setTeamSearchKeyword('')}
+                  style={styles.clearSearchBtn}
+                >
+                  クリア
+                </button>
+              )}
+            </div>
+
             <button
               onClick={handleOpenAddTeamModal}
               style={styles.addTeamBtn}
@@ -440,52 +849,405 @@ const EventDetailPage = () => {
               </tr>
             </thead>
             <tbody>
-              {teams.length === 0 ? (
+              {displayedTeams.length === 0 ? (
                 <tr>
                   <td colSpan="9" style={styles.emptyTd}>
-                    現在登録されているエントリーチームはありません。
+                    {teams.length === 0
+                      ? '現在登録されているエントリーチームはありません。'
+                      : '検索条件に一致するエントリーチームはありません。'}
                   </td>
                 </tr>
               ) : (
-                teams.map((team) => (
-                  <tr key={team.id} style={styles.tr}>
-                    <td style={{ ...styles.td, fontWeight: 'bold' }}>
-                      {team.name}
-                      {team.hasUnder18 && (
-                        <span style={styles.under18Badge} title="18歳以下のメンバーが在籍しています">
-                          ⚠️ 18歳以下有
+                displayedTeams.map((team) => {
+                  const displayTeamName = team.teamName || team.name || '-';
+                  const matchedMembers =
+                    normalizedTeamSearchKw
+                      ? (team.members || []).filter(
+                          (m) =>
+                            (m.name || '').toLowerCase().includes(normalizedTeamSearchKw) ||
+                            (m.kana || '').toLowerCase().includes(normalizedTeamSearchKw) ||
+                            (m.memberNo || '').toLowerCase().includes(normalizedTeamSearchKw)
+                        )
+                      : [];
+
+                  return (
+                    <tr
+                      key={team.id}
+                      onClick={() => handleOpenEditTeamModal(team)}
+                      style={styles.clickableRow}
+                    >
+                      <td style={{ ...styles.td, fontWeight: 'bold' }}>
+                        <div>
+                          {displayTeamName}
+                          {team.hasUnder18 && (
+                            <span style={styles.under18Badge} title="18歳以下のメンバーが在籍しています">
+                              ⚠️ 18歳以下有
+                            </span>
+                          )}
+                        </div>
+                        {matchedMembers.length > 0 && (
+                          <div style={styles.memberHitBadge}>
+                            メンバー該当: {matchedMembers.map((m) => m.name).join('、')}
+                          </div>
+                        )}
+                      </td>
+                      <td style={styles.td}>{team.leaderName || '-'}</td>
+                      <td style={styles.tdCenter}>{team.memberCount || 0}</td>
+                      <td style={styles.td}>
+                        1: {team.requestedSong1 || '-'}<br />
+                        <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                          2: {team.requestedSong2 || '-'} / 3: {team.requestedSong3 || '-'}
                         </span>
-                      )}
-                    </td>
-                    <td style={styles.td}>{team.leaderName || '-'}</td>
-                    <td style={styles.tdCenter}>{team.memberCount || 0}</td>
-                    <td style={styles.td}>
-                      1: {team.requestedSong1 || '-'}<br />
-                      <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                        2: {team.requestedSong2 || '-'} / 3: {team.requestedSong3 || '-'}
-                      </span>
-                    </td>
-                    <td style={styles.td}>{team.remarks || '-'}</td>
-                    <td style={styles.tdCenter}>
-                      {team.venue || '-'} / {team.section || '-'}
-                    </td>
-                    <td style={styles.tdCenter}>{team.order || '-'}</td>
-                    <td style={styles.td}>{team.createdAt || '-'}</td>
-                    <td style={styles.tdCenter}>
-                      <button
-                        onClick={() => handleDeleteTeam(team.id, team.name)}
-                        style={styles.deleteTeamBtn}
-                      >
-                        削除
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td style={styles.td}>
+                        {team.remarks || '-'}
+                        {Array.isArray(team.customSongDetails) && team.customSongDetails.length > 0 && (
+                          <div style={{ fontSize: '0.75rem', color: '#2563eb', marginTop: '4px' }}>
+                            [未登録曲] {team.customSongDetails.map(c =>
+                              `第${c.priority}:${c.title}(${c.genre || 'ジャンル未入力'}${c.duration ? `/${c.duration}` : ''})`
+                            ).join('、')}
+                          </div>
+                        )}
+                      </td>
+                      <td style={styles.tdCenter}>
+                        {team.venue || '-'} / {team.section || '-'}
+                      </td>
+                      <td style={styles.tdCenter}>{team.order || '-'}</td>
+                      <td style={styles.td}>{team.createdAt || '-'}</td>
+                      <td style={styles.tdCenter}>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDeleteTeam(e, team.id, displayTeamName)}
+                          style={styles.deleteTeamBtn}
+                        >
+                          削除
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {/* --- 管理者によるエントリーチーム編集モーダル --- */}
+      {editingTeam && (
+        <div style={styles.modalOverlay}>
+          <div style={styles.modalContentLarge}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.25rem', color: '#0f172a' }}>
+                  エントリーチーム編集（{editingTeam.teamName || editingTeam.name}）
+                </h2>
+                <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '2px' }}>
+                  代表者: {editingTeam.leaderName || '-'} {editingTeam.leaderLid ? `[${editingTeam.leaderLid}]` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => handleDeleteTeam(e, editingTeam.id, editingTeam.teamName || editingTeam.name || 'チーム')}
+                style={styles.deleteTeamBtn}
+              >
+                エントリー削除
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditedTeam} style={styles.form}>
+              <div style={styles.rowInputs}>
+                <label style={{ ...styles.label, flex: 1 }}>
+                  チーム名 <span style={styles.required}>*</span>
+                  <input
+                    type="text"
+                    value={editingTeam.teamName}
+                    onChange={(e) => setEditingTeam({ ...editingTeam, teamName: e.target.value })}
+                    required
+                    style={styles.input}
+                  />
+                </label>
+                <label style={{ ...styles.label, flex: 1 }}>
+                  ふりがな
+                  <input
+                    type="text"
+                    value={editingTeam.kana}
+                    onChange={(e) => setEditingTeam({ ...editingTeam, kana: e.target.value })}
+                    style={styles.input}
+                  />
+                </label>
+              </div>
+
+              {/* メンバー編集セクション */}
+              <div style={styles.memberSectionHeader}>
+                <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#1e293b' }}>
+                  メンバー情報（現在 {editingTeam.members.length} / 15名）
+                </h3>
+                <button
+                  type="button"
+                  onClick={handleAddEditTeamMember}
+                  style={styles.addMemberBtnSmall}
+                >
+                  + メンバー追加
+                </button>
+              </div>
+
+              <div style={{ maxHeight: '240px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {editingTeam.members.map((m, idx) => (
+                  <div key={idx} style={styles.memberCardMini}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#475569' }}>メンバー {idx + 1}</span>
+                      {editingTeam.members.length > 1 && (
+                        <button type="button" onClick={() => handleRemoveEditTeamMember(idx)} style={styles.removeRowBtn}>
+                          削除
+                        </button>
+                      )}
+                    </div>
+                    <div style={styles.rowInputs}>
+                      <input
+                        type="text"
+                        value={m.name}
+                        onChange={(e) => handleEditTeamMemberChange(idx, 'name', e.target.value)}
+                        placeholder="氏名 *"
+                        required
+                        style={{ ...styles.input, flex: 2 }}
+                      />
+                      <input
+                        type="text"
+                        value={m.kana}
+                        onChange={(e) => handleEditTeamMemberChange(idx, 'kana', e.target.value)}
+                        placeholder="フリガナ"
+                        style={{ ...styles.input, flex: 2 }}
+                      />
+                      <input
+                        type="text"
+                        value={m.memberNo}
+                        onChange={(e) => handleEditTeamMemberChange(idx, 'memberNo', e.target.value)}
+                        placeholder="会員No"
+                        style={{ ...styles.input, flex: 1 }}
+                      />
+                    </div>
+                    <div style={{ marginTop: '6px' }}>
+                      <label style={{ fontSize: '0.82rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <input
+                          type="checkbox"
+                          checked={m.isUnder18}
+                          onChange={(e) => handleEditTeamMemberChange(idx, 'isUnder18', e.target.checked)}
+                        />
+                        18歳以下
+                      </label>
+                      {m.isUnder18 && (
+                        <div style={{ marginTop: '4px' }}>
+                          <input
+                            type="file"
+                            accept="image/*,.pdf"
+                            onChange={(e) => handleEditTeamMemberChange(idx, 'documentFile', e.target.files[0] || null)}
+                            style={{ fontSize: '0.8rem' }}
+                          />
+                          {m.documentFile ? (
+                            <div style={{ fontSize: '0.78rem', color: '#059669', fontWeight: 'bold', marginTop: '2px' }}>
+                              選択中: {m.documentFile.name}
+                            </div>
+                          ) : m.documentUrl ? (
+                            <div style={{ fontSize: '0.78rem', color: '#334155', marginTop: '2px' }}>
+                              登録済み: {m.documentName || '証明書類'}
+                              <a
+                                href={m.documentUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ marginLeft: '10px', color: '#2563eb', textDecoration: 'underline' }}
+                              >
+                                別タブで確認
+                              </a>
+                            </div>
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* チームプロフィール編集 */}
+              <label style={styles.label}>
+                チームプロフィール（最大150文字）
+                <textarea
+                  value={editingTeam.profileText}
+                  onChange={(e) => setEditingTeam({ ...editingTeam, profileText: e.target.value })}
+                  maxLength={150}
+                  rows={3}
+                  style={styles.textarea}
+                />
+                <span style={{ fontSize: '0.78rem', color: '#64748b', textAlign: 'right', fontWeight: 'normal' }}>
+                  {(editingTeam.profileText || '').length} / 150 文字
+                </span>
+              </label>
+
+              <hr style={{ border: '0', borderTop: '1px solid #e2e8f0', margin: '6px 0' }} />
+
+              <h3 style={{ fontSize: '1rem', margin: '0 0 4px 0', color: '#1e293b' }}>
+                希望楽曲の変更（第1〜第3希望・重複不可）
+              </h3>
+
+              {editSongSlots.map((slot, idx) => {
+                const matchedSongs = filterSongsByKeyword(slot.searchKeyword);
+                const similarSongs = slot.mode === 'custom' ? findSimilarSongs(slot.customTitle, songs) : [];
+
+                return (
+                  <div key={idx} style={styles.songSelectGroup}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                      <label style={{ ...styles.label, flexDirection: 'row', alignItems: 'center', gap: '4px' }}>
+                        第{idx + 1}希望曲 <span style={styles.required}>*</span>
+                        {slot.mode === 'custom' && (
+                          <span style={styles.customBadge}>未登録曲（自由入力）</span>
+                        )}
+                      </label>
+
+                      {slot.mode === 'select' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleEditSwitchToCustom(idx)}
+                          style={styles.switchModeLinkBtn}
+                        >
+                          希望の曲が見つからないので自由入力する
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleEditSwitchToSelect(idx, slot.customTitle)}
+                          style={styles.switchBackLinkBtn}
+                        >
+                          ← 登録済み楽曲から探すに戻る
+                        </button>
+                      )}
+                    </div>
+
+                    {slot.mode === 'select' ? (
+                      <>
+                        <input
+                          type="text"
+                          value={slot.searchKeyword}
+                          onChange={(e) => updateEditSongSlot(idx, { searchKeyword: e.target.value })}
+                          placeholder="曲名・DiscNo・ジャンルで検索して絞り込み..."
+                          style={{ ...styles.input, marginBottom: '6px', fontSize: '0.85rem' }}
+                        />
+                        <select
+                          value={slot.selectedTitle}
+                          onChange={(e) => updateEditSongSlot(idx, { selectedTitle: e.target.value })}
+                          required={slot.mode === 'select'}
+                          style={styles.input}
+                        >
+                          <option value="">
+                            {matchedSongs.length === 0 && slot.searchKeyword
+                              ? '-- 該当する曲が見つかりません --'
+                              : '-- 曲を選択してください --'}
+                          </option>
+                          {matchedSongs.map((s) => (
+                            <option key={s.id} value={s.title}>
+                              [{s.zinOrMm} Disc.{s.discNo}] {s.title}（{s.genre || '-'}）
+                            </option>
+                          ))}
+                        </select>
+
+                        {slot.searchKeyword.trim() && matchedSongs.length === 0 && (
+                          <div style={styles.notFoundHint}>
+                            「{slot.searchKeyword}」に一致する登録曲はありませんでした。
+                            <button
+                              type="button"
+                              onClick={() => handleEditSwitchToCustom(idx)}
+                              style={styles.inlineActionBtn}
+                            >
+                              この曲名で自由入力する →
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div style={styles.customSongBox}>
+                        <div style={styles.rowInputs}>
+                          <label style={{ ...styles.label, flex: 2 }}>
+                            楽曲名 <span style={styles.required}>*</span>
+                            <input
+                              type="text"
+                              value={slot.customTitle}
+                              onChange={(e) => updateEditSongSlot(idx, { customTitle: e.target.value })}
+                              placeholder="例: Baila Morena"
+                              required={slot.mode === 'custom'}
+                              style={styles.input}
+                            />
+                          </label>
+                          <label style={{ ...styles.label, flex: 1 }}>
+                            ジャンル <span style={styles.required}>*</span>
+                            <input
+                              type="text"
+                              value={slot.customGenre}
+                              onChange={(e) => updateEditSongSlot(idx, { customGenre: e.target.value })}
+                              placeholder="例: Salsa / Reggaeton"
+                              required={slot.mode === 'custom'}
+                              style={styles.input}
+                            />
+                          </label>
+                          <label style={{ ...styles.label, flex: 1 }}>
+                            長さ（任意）
+                            <input
+                              type="text"
+                              value={slot.customDuration}
+                              onChange={(e) => updateEditSongSlot(idx, { customDuration: e.target.value })}
+                              placeholder="例: 03:30"
+                              style={styles.input}
+                            />
+                          </label>
+                        </div>
+
+                        {similarSongs.length > 0 && (
+                          <div style={styles.suggestionBox}>
+                            <div style={styles.suggestionTitle}>
+                              💡 登録済み楽曲に似た曲名があります。もしかして：
+                            </div>
+                            <div style={styles.suggestionChips}>
+                              {similarSongs.map((cand) => (
+                                <button
+                                  key={cand.id}
+                                  type="button"
+                                  onClick={() => handleEditPickSuggestionSong(idx, cand)}
+                                  style={styles.suggestionChipBtn}
+                                >
+                                  {cand.title}
+                                  <span style={{ fontSize: '0.75rem', color: '#475569', marginLeft: '4px' }}>
+                                    [{cand.zinOrMm || ''} {cand.discNo ? `Disc.${cand.discNo}` : ''}]
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              <label style={styles.label}>
+                要望・備考:
+                <textarea
+                  value={editingTeam.remarks}
+                  onChange={(e) => setEditingTeam({ ...editingTeam, remarks: e.target.value })}
+                  rows={2}
+                  style={styles.textarea}
+                />
+              </label>
+
+              <div style={styles.modalActions}>
+                <button type="button" onClick={() => setEditingTeam(null)} style={styles.cancelBtn}>
+                  キャンセル
+                </button>
+                <button type="submit" disabled={savingEditTeam} style={styles.submitBtn}>
+                  {savingEditTeam ? '保存中...' : '変更を保存'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* --- チーム追加モーダル --- */}
       {isAddTeamModalOpen && (
@@ -493,7 +1255,7 @@ const EventDetailPage = () => {
           <div style={styles.modalContentLarge}>
             <h2 style={{ marginTop: 0, marginBottom: '15px' }}>管理者によるチームエントリー追加</h2>
             <form onSubmit={handleAdminAddTeam} style={styles.form}>
-              
+
               <div style={styles.searchSelectBox}>
                 <label style={styles.label}>
                   代表者検索（LID・名前・フリガナ）:
@@ -538,7 +1300,7 @@ const EventDetailPage = () => {
                     <option value="">-- テンプレートを使わず新規入力する --</option>
                     {instructorTemplates.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name}（メンバー {t.members?.length || 0}名）
+                        {t.teamName || t.name}（メンバー {t.members?.length || 0}名）
                       </option>
                     ))}
                   </select>
@@ -662,67 +1424,147 @@ const EventDetailPage = () => {
 
               <hr style={{ border: '0', borderTop: '1px solid #e2e8f0', margin: '10px 0' }} />
 
-              <h3 style={{ fontSize: '1rem', margin: '0 0 5px 0', color: '#1e293b' }}>希望曲の選択（すべて必須・検索可能）</h3>
-              
-              {/* 第1希望曲 */}
-              <div style={styles.songSelectGroup}>
-                <label style={styles.label}>第1希望曲 <span style={styles.required}>*</span></label>
-                <input
-                  type="text"
-                  value={songSearch1}
-                  onChange={(e) => setSongSearch1(e.target.value)}
-                  placeholder="曲名・DiscNo・ジャンルで検索して絞り込み..."
-                  style={{ ...styles.input, marginBottom: '4px', fontSize: '0.85rem' }}
-                />
-                <select value={requestedSong1} onChange={(e) => setRequestedSong1(e.target.value)} required style={styles.input}>
-                  <option value="">-- 曲を選択してください --</option>
-                  {filterSongsByKeyword(songSearch1).map(s => (
-                    <option key={s.id} value={s.title}>
-                      [{s.zinOrMm} Disc.{s.discNo}] {s.title}（{s.genre || '-'}）
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <h3 style={{ fontSize: '1rem', margin: '0 0 5px 0', color: '#1e293b' }}>
+                希望曲の選択（すべて必須・まずは登録曲から検索してください）
+              </h3>
 
-              {/* 第2希望曲 */}
-              <div style={styles.songSelectGroup}>
-                <label style={styles.label}>第2希望曲 <span style={styles.required}>*</span></label>
-                <input
-                  type="text"
-                  value={songSearch2}
-                  onChange={(e) => setSongSearch2(e.target.value)}
-                  placeholder="曲名・DiscNo・ジャンルで検索して絞り込み..."
-                  style={{ ...styles.input, marginBottom: '4px', fontSize: '0.85rem' }}
-                />
-                <select value={requestedSong2} onChange={(e) => setRequestedSong2(e.target.value)} required style={styles.input}>
-                  <option value="">-- 曲を選択してください --</option>
-                  {filterSongsByKeyword(songSearch2).map(s => (
-                    <option key={s.id} value={s.title}>
-                      [{s.zinOrMm} Disc.{s.discNo}] {s.title}（{s.genre || '-'}）
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {songSlots.map((slot, idx) => {
+                const matchedSongs = filterSongsByKeyword(slot.searchKeyword);
+                const similarSongs = slot.mode === 'custom' ? findSimilarSongs(slot.customTitle, songs) : [];
 
-              {/* 第3希望曲 */}
-              <div style={styles.songSelectGroup}>
-                <label style={styles.label}>第3希望曲 <span style={styles.required}>*</span></label>
-                <input
-                  type="text"
-                  value={songSearch3}
-                  onChange={(e) => setSongSearch3(e.target.value)}
-                  placeholder="曲名・DiscNo・ジャンルで検索して絞り込み..."
-                  style={{ ...styles.input, marginBottom: '4px', fontSize: '0.85rem' }}
-                />
-                <select value={requestedSong3} onChange={(e) => setRequestedSong3(e.target.value)} required style={styles.input}>
-                  <option value="">-- 曲を選択してください --</option>
-                  {filterSongsByKeyword(songSearch3).map(s => (
-                    <option key={s.id} value={s.title}>
-                      [{s.zinOrMm} Disc.{s.discNo}] {s.title}（{s.genre || '-'}）
-                    </option>
-                  ))}
-                </select>
-              </div>
+                return (
+                  <div key={idx} style={styles.songSelectGroup}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                      <label style={{ ...styles.label, flexDirection: 'row', alignItems: 'center', gap: '4px' }}>
+                        第{idx + 1}希望曲 <span style={styles.required}>*</span>
+                        {slot.mode === 'custom' && (
+                          <span style={styles.customBadge}>未登録曲（自由入力）</span>
+                        )}
+                      </label>
+
+                      {slot.mode === 'select' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchToCustom(idx)}
+                          style={styles.switchModeLinkBtn}
+                        >
+                          希望の曲が見つからないので自由入力する
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchToSelect(idx, slot.customTitle)}
+                          style={styles.switchBackLinkBtn}
+                        >
+                          ← 登録済み楽曲から探すに戻る
+                        </button>
+                      )}
+                    </div>
+
+                    {slot.mode === 'select' ? (
+                      <>
+                        <input
+                          type="text"
+                          value={slot.searchKeyword}
+                          onChange={(e) => updateSongSlot(idx, { searchKeyword: e.target.value })}
+                          placeholder="曲名・DiscNo・ジャンルで検索して絞り込み..."
+                          style={{ ...styles.input, marginBottom: '6px', fontSize: '0.85rem' }}
+                        />
+                        <select
+                          value={slot.selectedTitle}
+                          onChange={(e) => updateSongSlot(idx, { selectedTitle: e.target.value })}
+                          required={slot.mode === 'select'}
+                          style={styles.input}
+                        >
+                          <option value="">
+                            {matchedSongs.length === 0 && slot.searchKeyword
+                              ? '-- 該当する曲が見つかりません --'
+                              : '-- 曲を選択してください --'}
+                          </option>
+                          {matchedSongs.map((s) => (
+                            <option key={s.id} value={s.title}>
+                              [{s.zinOrMm} Disc.{s.discNo}] {s.title}（{s.genre || '-'}）
+                            </option>
+                          ))}
+                        </select>
+
+                        {slot.searchKeyword.trim() && matchedSongs.length === 0 && (
+                          <div style={styles.notFoundHint}>
+                            「{slot.searchKeyword}」に一致する登録曲はありませんでした。
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchToCustom(idx)}
+                              style={styles.inlineActionBtn}
+                            >
+                              この曲名で自由入力する →
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div style={styles.customSongBox}>
+                        <div style={styles.rowInputs}>
+                          <label style={{ ...styles.label, flex: 2 }}>
+                            楽曲名 <span style={styles.required}>*</span>
+                            <input
+                              type="text"
+                              value={slot.customTitle}
+                              onChange={(e) => updateSongSlot(idx, { customTitle: e.target.value })}
+                              placeholder="例: Baila Morena"
+                              required={slot.mode === 'custom'}
+                              style={styles.input}
+                            />
+                          </label>
+                          <label style={{ ...styles.label, flex: 1 }}>
+                            ジャンル <span style={styles.required}>*</span>
+                            <input
+                              type="text"
+                              value={slot.customGenre}
+                              onChange={(e) => updateSongSlot(idx, { customGenre: e.target.value })}
+                              placeholder="例: Salsa / Reggaeton"
+                              required={slot.mode === 'custom'}
+                              style={styles.input}
+                            />
+                          </label>
+                          <label style={{ ...styles.label, flex: 1 }}>
+                            長さ（任意）
+                            <input
+                              type="text"
+                              value={slot.customDuration}
+                              onChange={(e) => updateSongSlot(idx, { customDuration: e.target.value })}
+                              placeholder="例: 03:30"
+                              style={styles.input}
+                            />
+                          </label>
+                        </div>
+
+                        {similarSongs.length > 0 && (
+                          <div style={styles.suggestionBox}>
+                            <div style={styles.suggestionTitle}>
+                              💡 登録済み楽曲に似た曲名があります。もしかして：
+                            </div>
+                            <div style={styles.suggestionChips}>
+                              {similarSongs.map((cand) => (
+                                <button
+                                  key={cand.id}
+                                  type="button"
+                                  onClick={() => handlePickSuggestionSong(idx, cand)}
+                                  style={styles.suggestionChipBtn}
+                                >
+                                  {cand.title}
+                                  <span style={{ fontSize: '0.75rem', color: '#475569', marginLeft: '4px' }}>
+                                    [{cand.zinOrMm || ''} {cand.discNo ? `Disc.${cand.discNo}` : ''}]
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
 
               <label style={styles.label}>
                 要望・備考（例: 午後は予定あり、〇〇チームと代表者が同じ 等）:
@@ -746,7 +1588,7 @@ const EventDetailPage = () => {
         </div>
       )}
 
-      {/* --- イベント編集モーダル（新規作成と同じフル項目に拡張） --- */}
+      {/* --- イベント編集モーダル --- */}
       {isEditModalOpen && (
         <div style={styles.modalOverlay}>
           <div style={styles.modalContent}>
@@ -821,34 +1663,49 @@ const styles = {
   metaValue: { color: '#334155' },
   editBtn: { marginLeft: 'auto', backgroundColor: '#f28b82', color: '#ffffff', border: 'none', padding: '10px 22px', borderRadius: '20px', fontSize: '0.95rem', fontWeight: 'bold', cursor: 'pointer' },
   card: { background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '24px', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' },
-  cardHeaderRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' },
+  cardHeaderRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' },
   entryCountHeader: { fontSize: '1.05rem', color: '#1e293b' },
+  headerActionsRight: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
+  searchBoxInline: { display: 'flex', alignItems: 'center', gap: '6px' },
+  listSearchInput: { padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.88rem', minWidth: '240px', backgroundColor: '#fff' },
+  clearSearchBtn: { padding: '8px 10px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#f1f5f9', color: '#475569', fontSize: '0.8rem', cursor: 'pointer' },
   addTeamBtn: { backgroundColor: '#10b981', color: '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '8px', fontSize: '0.9rem', fontWeight: 'bold', cursor: 'pointer' },
   orderSettingBtn: { backgroundColor: '#ffb74d', color: '#ffffff', border: 'none', padding: '8px 18px', borderRadius: '8px', fontSize: '0.9rem', fontWeight: 'bold', cursor: 'pointer' },
   tableWrapper: { width: '100%', overflowX: 'auto' },
   table: { width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' },
   th: { backgroundColor: '#f6b179', color: '#1e293b', padding: '12px 14px', fontWeight: 'bold', whiteSpace: 'nowrap' },
-  tr: { borderBottom: '1px solid #f1f5f9' },
+  clickableRow: { borderBottom: '1px solid #f1f5f9', cursor: 'pointer', transition: 'background-color 0.15s ease' },
   td: { padding: '14px', color: '#334155' },
   tdCenter: { padding: '14px', color: '#334155', textAlign: 'center', whiteSpace: 'nowrap' },
   emptyTd: { padding: '40px', textAlign: 'center', color: '#94a3b8' },
   deleteTeamBtn: { backgroundColor: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', padding: '4px 10px', borderRadius: '4px', fontSize: '0.78rem', cursor: 'pointer', fontWeight: 'bold' },
   under18Badge: { display: 'inline-block', backgroundColor: '#fef3c7', color: '#b45309', fontSize: '0.75rem', fontWeight: 'bold', padding: '2px 6px', borderRadius: '4px', marginLeft: '6px' },
+  memberHitBadge: { marginTop: '4px', fontSize: '0.76rem', color: '#1e40af', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '4px', padding: '2px 6px', display: 'inline-block', fontWeight: 'normal' },
   modalOverlay: { position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 },
   modalContent: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '520px', maxWidth: '90%', maxHeight: '90vh', overflowY: 'auto' },
-  modalContentLarge: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '700px', maxWidth: '94%', maxHeight: '90vh', overflowY: 'auto' },
+  modalContentLarge: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '740px', maxWidth: '94%', maxHeight: '90vh', overflowY: 'auto' },
   form: { display: 'flex', flexDirection: 'column', gap: '12px' },
   label: { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.88rem', fontWeight: 'bold', color: '#334155' },
   required: { color: '#ef4444' },
   input: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.9rem', fontWeight: 'normal' },
   textarea: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.9rem', fontFamily: 'sans-serif' },
   searchSelectBox: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', padding: '12px', borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '10px' },
-  rowInputs: { display: 'flex', gap: '10px' },
+  rowInputs: { display: 'flex', gap: '10px', flexWrap: 'wrap' },
   memberSectionHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' },
   addMemberBtnSmall: { padding: '4px 10px', backgroundColor: '#eff6ff', color: '#2563eb', border: '1px solid #2563eb', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 'bold', cursor: 'pointer' },
   memberCardMini: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '8px' },
   removeRowBtn: { backgroundColor: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', borderRadius: '4px', fontSize: '0.75rem', padding: '2px 6px', cursor: 'pointer' },
-  songSelectGroup: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', padding: '10px', borderRadius: '6px' },
+  songSelectGroup: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', padding: '12px', borderRadius: '8px' },
+  customBadge: { backgroundColor: '#fef3c7', color: '#b45309', fontSize: '0.72rem', padding: '2px 6px', borderRadius: '4px', marginLeft: '6px' },
+  switchModeLinkBtn: { background: 'none', border: 'none', color: '#64748b', fontSize: '0.78rem', textDecoration: 'underline', cursor: 'pointer', padding: 0 },
+  switchBackLinkBtn: { background: 'none', border: 'none', color: '#2563eb', fontSize: '0.8rem', fontWeight: 'bold', textDecoration: 'underline', cursor: 'pointer', padding: 0 },
+  notFoundHint: { marginTop: '8px', padding: '8px 10px', backgroundColor: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', fontSize: '0.82rem', color: '#92400e', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' },
+  inlineActionBtn: { backgroundColor: '#f6b179', color: '#1e293b', border: 'none', borderRadius: '4px', padding: '4px 10px', fontSize: '0.78rem', fontWeight: 'bold', cursor: 'pointer' },
+  customSongBox: { backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '10px' },
+  suggestionBox: { backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '8px 10px' },
+  suggestionTitle: { fontSize: '0.8rem', fontWeight: 'bold', color: '#1e40af', marginBottom: '6px' },
+  suggestionChips: { display: 'flex', flexWrap: 'wrap', gap: '6px' },
+  suggestionChipBtn: { backgroundColor: '#ffffff', border: '1px solid #93c5fd', borderRadius: '16px', padding: '4px 10px', fontSize: '0.8rem', fontWeight: 'bold', color: '#1e3a8a', cursor: 'pointer' },
   modalActions: { display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '15px' },
   cancelBtn: { padding: '8px 16px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' },
   submitBtn: { padding: '8px 16px', borderRadius: '6px', border: 'none', background: '#2563eb', color: '#fff', cursor: 'pointer', fontWeight: 'bold' }

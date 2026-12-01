@@ -17,7 +17,7 @@ const EventOrderPage = () => {
 
   // 会場・部管理用の入力値
   const [venueConfigs, setVenueConfigs] = useState([]);
-  const [newVenueName, setNewVenueName] = useState('');
+  // 部追加用の時間ステート { [venueId]: { startTime: '', endTime: '' } }
   const [sectionInputs, setSectionInputs] = useState({});
 
   // メンバー詳細を開閉するためのステート { [teamId]: true/false }
@@ -59,7 +59,7 @@ const EventOrderPage = () => {
 
         if (loadedConfigs.length === 0) {
           loadedConfigs = [{
-            id: 'v_default',
+            id: 'v_main',
             name: 'メイン会場',
             sections: [
               { sectionName: '1部', startTime: '10:00', endTime: '12:00' },
@@ -77,58 +77,109 @@ const EventOrderPage = () => {
     fetchData();
   }, [eventId]);
 
-  // ==========================================
-  // 工程1: 会場・部の追加・削除
-  // ==========================================
-  const handleAddVenue = () => {
-    const trimmed = newVenueName.trim();
-    if (!trimmed) return alert('会場名を入力してください。');
-    if (venueConfigs.some((v) => v.name === trimmed)) {
-      return alert('同じ名前の会場がすでに存在します。');
-    }
-    setVenueConfigs([...venueConfigs, { id: `v_${Date.now()}`, name: trimmed, sections: [] }]);
-    setNewVenueName('');
+  // 会場が1つのときは「会場」のみ表記し、A/B会場分割時は「A会場」「B会場」と表記する
+  const isSplitVenues = venueConfigs.length > 1;
+  const getVenueDisplayLabel = (venueName) => {
+    if (!isSplitVenues) return '会場';
+    return venueName;
   };
 
-  const handleRemoveVenue = (venueId, venueName) => {
-    const assignedCount = teams.filter((t) => t.venue === venueName).length;
+  // ==========================================
+  // 工程1: 会場分割（A会場・B会場）と部の自動連番追加・削除
+  // ==========================================
+  const handleSplitToABVenues = () => {
+    if (venueConfigs.length > 1) return;
+
+    const baseVenue = venueConfigs[0] || {
+      name: 'メイン会場',
+      sections: [
+        { sectionName: '1部', startTime: '10:00', endTime: '12:00' },
+        { sectionName: '2部', startTime: '13:00', endTime: '15:00' }
+      ]
+    };
+
+    const clonedSections = (baseVenue.sections || []).map((s) => ({ ...s }));
+    const oldVenueName = baseVenue.name;
+
+    // 既存のチームが旧会場に割り当てられていればA会場へ引き継ぎ
+    if (oldVenueName) {
+      setTeams((prev) =>
+        prev.map((t) => (t.venue === oldVenueName ? { ...t, venue: 'A会場' } : t))
+      );
+    }
+
+    setVenueConfigs([
+      {
+        id: 'v_a',
+        name: 'A会場',
+        sections: clonedSections
+      },
+      {
+        id: 'v_b',
+        name: 'B会場',
+        sections: clonedSections.map((s) => ({ ...s }))
+      }
+    ]);
+  };
+
+  const handleMergeToSingleVenue = () => {
+    const assignedCount = teams.filter((t) => t.venue && t.venue !== 'メイン会場').length;
     if (assignedCount > 0) {
-      if (!window.confirm(`「${venueName}」には現在 ${assignedCount} チームが所属しています。削除すると未所属になります。よろしいですか？`)) {
+      if (!window.confirm(`A会場・B会場の割り当て（${assignedCount}チーム）を「会場」に統合します。よろしいですか？`)) {
         return;
       }
-      setTeams(teams.map((t) => (t.venue === venueName ? { ...t, venue: '', section: '', order: '' } : t)));
     }
-    setVenueConfigs(venueConfigs.filter((v) => v.id !== venueId));
+
+    const firstVenue = venueConfigs[0] || { sections: [] };
+    setTeams((prev) =>
+      prev.map((t) => (t.venue ? { ...t, venue: 'メイン会場' } : t))
+    );
+
+    setVenueConfigs([
+      {
+        id: 'v_main',
+        name: 'メイン会場',
+        sections: (firstVenue.sections || []).map((s) => ({ ...s }))
+      }
+    ]);
+  };
+
+  const getNextSectionName = (sections = []) => {
+    let maxNum = 0;
+    sections.forEach((sec) => {
+      const match = String(sec.sectionName || '').match(/(\d+)\s*部/);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (!Number.isNaN(num) && num > maxNum) {
+          maxNum = num;
+        }
+      }
+    });
+    return `${maxNum + 1}部`;
   };
 
   const handleAddSection = (venueId) => {
     const inputObj = sectionInputs[venueId] || {};
-    const secName = (inputObj.sectionName || '').trim();
     const startTime = inputObj.startTime || '';
     const endTime = inputObj.endTime || '';
 
-    if (!secName) return alert('部名（例: 1部）を入力してください。');
-
-    setVenueConfigs(
-      venueConfigs.map((v) => {
+    setVenueConfigs((prev) =>
+      prev.map((v) => {
         if (v.id !== venueId) return v;
-        if (v.sections.some((s) => s.sectionName === secName)) {
-          alert('この会場にはすでに同じ名前の部が存在します。');
-          return v;
-        }
+        const nextName = getNextSectionName(v.sections);
         return {
           ...v,
-          sections: [...v.sections, { sectionName: secName, startTime, endTime }]
+          sections: [...v.sections, { sectionName: nextName, startTime, endTime }]
         };
       })
     );
-    setSectionInputs({ ...sectionInputs, [venueId]: { sectionName: '', startTime: '', endTime: '' } });
+    setSectionInputs({ ...sectionInputs, [venueId]: { startTime: '', endTime: '' } });
   };
 
   const handleRemoveSection = (venueId, venueName, sectionName) => {
     const assignedCount = teams.filter((t) => t.venue === venueName && t.section === sectionName).length;
     if (assignedCount > 0) {
-      if (!window.confirm(`「${venueName} - ${sectionName}」には現在 ${assignedCount} チームが所属しています。削除すると未所属になります。よろしいですか？`)) {
+      if (!window.confirm(`「${getVenueDisplayLabel(venueName)} - ${sectionName}」には現在 ${assignedCount} チームが所属しています。削除すると未所属になります。よろしいですか？`)) {
         return;
       }
       setTeams(
@@ -149,7 +200,6 @@ const EventOrderPage = () => {
   // ==========================================
   const handleTeamVenueSectionChange = (teamId, combinedVal) => {
     if (!combinedVal) {
-      // 未所属にする場合
       setTeams(teams.map((t) => (t.id === teamId ? { ...t, venue: '', section: '', order: '' } : t)));
       return;
     }
@@ -199,7 +249,7 @@ const EventOrderPage = () => {
     groupTeams.forEach((team) => {
       const targetSongTitle = team.selectedSong || team.requestedSong1;
       const matchedSong = songs.find((s) => s.title === targetSongTitle);
-      
+
       let songSec = 180; // デフォルト3分
       if (matchedSong && matchedSong.duration) {
         const parts = matchedSong.duration.split(':');
@@ -310,69 +360,74 @@ const EventOrderPage = () => {
          ========================================================= */}
       {activeTab === 1 && (
         <div style={styles.card}>
-          <h2 style={styles.stepTitle}>STEP 1: 会場と部の枠組みを作成</h2>
-          <p style={styles.desc}>会場を追加し、それぞれの会場に時間付きの部（セクション）を追加・削除してください。</p>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
+            <div>
+              <h2 style={styles.stepTitle}>STEP 1: 会場と部の枠組みを作成</h2>
+              <p style={{ ...styles.desc, marginBottom: 0 }}>
+                会場が1つの場合は「会場」のみ表記し、会場を追加すると「A会場」「B会場」が表示されます。<br />
+                部は開始時刻・終了時刻を設定して追加すると、現在の部数に1を足した「〇部」が自動で作成されます。
+              </p>
+            </div>
 
-          <div style={styles.addBox}>
-            <input
-              type="text"
-              value={newVenueName}
-              onChange={(e) => setNewVenueName(e.target.value)}
-              placeholder="新しい会場名（例: A会場）"
-              style={styles.input}
-            />
-            <button type="button" onClick={handleAddVenue} style={styles.addBtn}>+ 会場を追加</button>
+            {!isSplitVenues ? (
+              <button type="button" onClick={handleSplitToABVenues} style={styles.addBtn}>
+                + 会場を追加（A会場・B会場）
+              </button>
+            ) : (
+              <button type="button" onClick={handleMergeToSingleVenue} style={styles.mergeBtn}>
+                単一会場（会場）に戻す
+              </button>
+            )}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginTop: '20px' }}>
-            {venueConfigs.length === 0 ? (
-              <div style={styles.emptyBox}>会場が登録されていません。</div>
-            ) : (
-              venueConfigs.map((v) => {
-                const currentInput = sectionInputs[v.id] || { sectionName: '', startTime: '', endTime: '' };
-                return (
-                  <div key={v.id} style={styles.venueConfigCard}>
-                    <div style={styles.venueConfigHeader}>
-                      <span style={{ fontSize: '1.1rem', fontWeight: 'bold', color: '#0f172a' }}>📍 {v.name}</span>
-                      <button type="button" onClick={() => handleRemoveVenue(v.id, v.name)} style={styles.deleteBtn}>会場を削除</button>
-                    </div>
+            {venueConfigs.map((v) => {
+              const currentInput = sectionInputs[v.id] || { startTime: '', endTime: '' };
+              const nextSecLabel = getNextSectionName(v.sections);
+              const venueLabel = getVenueDisplayLabel(v.name);
 
-                    <div style={styles.sectionsList}>
-                      {v.sections.map((sec) => (
-                        <div key={sec.sectionName} style={styles.sectionChip}>
-                          <span>🔹 {sec.sectionName} ({sec.startTime || '--:--'} ～ {sec.endTime || '--:--'})</span>
-                          <button type="button" onClick={() => handleRemoveSection(v.id, v.name, sec.sectionName)} style={styles.chipCloseBtn}>×</button>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '8px', marginTop: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
-                      <input
-                        type="text"
-                        value={currentInput.sectionName}
-                        onChange={(e) => setSectionInputs({ ...sectionInputs, [v.id]: { ...currentInput, sectionName: e.target.value } })}
-                        placeholder="部名（例: 1部）"
-                        style={{ ...styles.input, maxWidth: '140px', padding: '6px 10px' }}
-                      />
-                      <input
-                        type="time"
-                        value={currentInput.startTime}
-                        onChange={(e) => setSectionInputs({ ...sectionInputs, [v.id]: { ...currentInput, startTime: e.target.value } })}
-                        style={{ padding: '6px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                      />
-                      <span>～</span>
-                      <input
-                        type="time"
-                        value={currentInput.endTime}
-                        onChange={(e) => setSectionInputs({ ...sectionInputs, [v.id]: { ...currentInput, endTime: e.target.value } })}
-                        style={{ padding: '6px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                      />
-                      <button type="button" onClick={() => handleAddSection(v.id)} style={styles.addSubBtn}>+ 部を追加</button>
-                    </div>
+              return (
+                <div key={v.id} style={styles.venueConfigCard}>
+                  <div style={styles.venueConfigHeader}>
+                    <span style={{ fontSize: '1.1rem', fontWeight: 'bold', color: '#0f172a' }}>
+                      📍 {venueLabel}
+                    </span>
+                    <span style={{ fontSize: '0.82rem', color: '#64748b' }}>
+                      次の追加: <strong>{nextSecLabel}</strong>
+                    </span>
                   </div>
-                );
-              })
-            )}
+
+                  <div style={styles.sectionsList}>
+                    {v.sections.map((sec) => (
+                      <div key={sec.sectionName} style={styles.sectionChip}>
+                        <span>🔹 {sec.sectionName} ({sec.startTime || '--:--'} ～ {sec.endTime || '--:--'})</span>
+                        <button type="button" onClick={() => handleRemoveSection(v.id, v.name, sec.sectionName)} style={styles.chipCloseBtn}>×</button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '8px', marginTop: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span style={styles.nextSecBadge}>{nextSecLabel}</span>
+                    <input
+                      type="time"
+                      value={currentInput.startTime}
+                      onChange={(e) => setSectionInputs({ ...sectionInputs, [v.id]: { ...currentInput, startTime: e.target.value } })}
+                      style={{ padding: '6px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#fff' }}
+                    />
+                    <span>～</span>
+                    <input
+                      type="time"
+                      value={currentInput.endTime}
+                      onChange={(e) => setSectionInputs({ ...sectionInputs, [v.id]: { ...currentInput, endTime: e.target.value } })}
+                      style={{ padding: '6px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#fff' }}
+                    />
+                    <button type="button" onClick={() => handleAddSection(v.id)} style={styles.addSubBtn}>
+                      + {nextSecLabel}を追加
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           <div style={styles.stepFooter}>
@@ -409,13 +464,14 @@ const EventOrderPage = () => {
                     const isU18 = checkHasUnder18(team);
                     const isExpanded = expandedMembers[team.id];
                     const currentVal = team.venue && team.section ? `${team.venue}__${team.section}` : '';
+                    const displayTeamName = team.teamName || team.name || '-';
 
                     return (
                       <tr key={team.id} style={styles.tr}>
                         {/* チーム名 ＆ メンバー開閉 */}
                         <td style={styles.td}>
                           <div style={{ fontWeight: 'bold', fontSize: '0.95rem', color: '#0f172a' }}>
-                            {team.name}
+                            {displayTeamName}
                             {isU18 && <span style={styles.under18Badge}>⚠️ 18歳以下有</span>}
                           </div>
                           <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
@@ -481,7 +537,7 @@ const EventOrderPage = () => {
                             {venueConfigs.map((v) =>
                               v.sections.map((sec) => (
                                 <option key={`${v.name}_${sec.sectionName}`} value={`${v.name}__${sec.sectionName}`}>
-                                  📍 {v.name} ＞ 🔹 {sec.sectionName}
+                                  📍 {getVenueDisplayLabel(v.name)} ＞ 🔹 {sec.sectionName}
                                 </option>
                               ))
                             )}
@@ -520,7 +576,9 @@ const EventOrderPage = () => {
 
           {venueConfigs.map((v) => (
             <div key={v.id} style={styles.orderVenueGroup}>
-              <h3 style={{ margin: '0 0 12px 0', color: '#0f172a', fontSize: '1.15rem' }}>📍 {v.name}</h3>
+              <h3 style={{ margin: '0 0 12px 0', color: '#0f172a', fontSize: '1.15rem' }}>
+                📍 {getVenueDisplayLabel(v.name)}
+              </h3>
 
               {v.sections.map((secObj) => {
                 const secName = secObj.sectionName;
@@ -534,7 +592,7 @@ const EventOrderPage = () => {
                   <div key={secName} style={styles.orderSectionBox}>
                     <div style={styles.orderSectionHeader}>
                       <span style={{ fontWeight: 'bold', color: '#1e293b', fontSize: '1rem' }}>
-                        🔹 {v.name} {secName} ({secObj.startTime || '--:--'} ～ {secObj.endTime || '--:--'})
+                        🔹 {getVenueDisplayLabel(v.name)} {secName} ({secObj.startTime || '--:--'} ～ {secObj.endTime || '--:--'})
                       </span>
                       <span style={styles.durationBadge}>
                         ⏱️ 合計所要時間: 約 {totalMinutes} 分 （全 {groupTeams.length} チーム）
@@ -550,12 +608,13 @@ const EventOrderPage = () => {
                         {groupTeams.map((team, idx) => {
                           const isU18 = checkHasUnder18(team);
                           const isExpanded = expandedMembers[team.id];
+                          const displayTeamName = team.teamName || team.name || '-';
                           return (
                             <div key={team.id} style={styles.orderRowCard}>
                               <div style={styles.orderNumberBadge}>{idx + 1}</div>
                               <div style={{ flex: 1 }}>
                                 <div style={{ fontWeight: 'bold', fontSize: '0.98rem', color: '#0f172a' }}>
-                                  {team.name}
+                                  {displayTeamName}
                                   {isU18 && <span style={styles.under18Badge}>⚠️ 18歳以下有</span>}
                                 </div>
 
@@ -650,18 +709,16 @@ const styles = {
   tabActive: { padding: '10px 18px', borderRadius: '8px', border: '2px solid #f6b179', backgroundColor: '#fff7ed', color: '#9a3412', fontWeight: 'bold', fontSize: '0.9rem', cursor: 'pointer' },
   card: { background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '24px', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' },
   stepTitle: { fontSize: '1.2rem', margin: '0 0 8px 0', color: '#1e293b' },
-  desc: { color: '#64748b', fontSize: '0.9rem', marginBottom: '20px' },
-  addBox: { display: 'flex', gap: '10px', flexWrap: 'wrap' },
-  input: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.92rem', flex: '1 1 200px' },
+  desc: { color: '#64748b', fontSize: '0.9rem', lineHeight: 1.6, marginBottom: '20px' },
   addBtn: { padding: '8px 18px', borderRadius: '6px', border: 'none', backgroundColor: '#10b981', color: '#fff', fontWeight: 'bold', fontSize: '0.9rem', cursor: 'pointer' },
+  mergeBtn: { padding: '8px 16px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#fff', color: '#475569', fontWeight: 'bold', fontSize: '0.85rem', cursor: 'pointer' },
   addSubBtn: { padding: '6px 14px', borderRadius: '6px', border: '1px solid #2563eb', backgroundColor: '#eff6ff', color: '#2563eb', fontWeight: 'bold', fontSize: '0.85rem', cursor: 'pointer' },
+  nextSecBadge: { backgroundColor: '#e2e8f0', color: '#1e293b', padding: '5px 10px', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold' },
   venueConfigCard: { border: '1px solid #cbd5e1', borderRadius: '10px', padding: '16px', backgroundColor: '#f8fafc' },
   venueConfigHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' },
-  deleteBtn: { padding: '4px 10px', borderRadius: '4px', border: '1px solid #fca5a5', backgroundColor: '#fef2f2', color: '#dc2626', fontSize: '0.8rem', fontWeight: 'bold', cursor: 'pointer' },
   sectionsList: { display: 'flex', flexWrap: 'wrap', gap: '8px' },
   sectionChip: { display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '6px 12px', backgroundColor: '#fff', border: '1px solid #cbd5e1', borderRadius: '20px', fontSize: '0.88rem', fontWeight: 'bold', color: '#334155' },
   chipCloseBtn: { border: 'none', background: 'none', color: '#ef4444', fontWeight: 'bold', fontSize: '1rem', cursor: 'pointer', padding: '0 2px' },
-  emptyBox: { padding: '30px', textAlign: 'center', color: '#94a3b8', border: '1px dashed #cbd5e1', borderRadius: '8px' },
   tableWrapper: { width: '100%', overflowX: 'auto' },
   table: { width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' },
   th: { backgroundColor: '#f6b179', color: '#1e293b', padding: '12px 14px', fontWeight: 'bold', whiteSpace: 'nowrap' },

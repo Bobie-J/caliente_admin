@@ -62,12 +62,14 @@ const TeamsPage = () => {
         const lid = inst.lid || inst.id;
         const tSnap = await getDocs(collection(db, 'instructors', lid, 'teams'));
         tSnap.docs.forEach((tDoc) => {
+          const tData = tDoc.data();
           allTeams.push({
             id: tDoc.id,
             leaderLid: lid,
             leaderName: inst.name || '',
             leaderKana: inst.kana || '',
-            ...tDoc.data()
+            ...tData,
+            teamName: tData.teamName || tData.name || ''
           });
         });
       }
@@ -183,7 +185,7 @@ const TeamsPage = () => {
 
       // 代表者のチームプールへ保存 (instructors/{lid}/teams)
       const poolTeamData = {
-        name: teamName.trim(),
+        teamName: teamName.trim(),
         kana: teamKana.trim(),
         leaderLid: selectedLid,
         members: formattedMembers,
@@ -209,6 +211,7 @@ const TeamsPage = () => {
   const handleOpenEditModal = (team) => {
     setEditingTeam({
       ...team,
+      teamName: team.teamName || team.name || '',
       members: (team.members || []).map((m) => ({ ...m, documentFile: null }))
     });
   };
@@ -244,11 +247,11 @@ const TeamsPage = () => {
 
   const handleSaveEditedTeam = async (e) => {
     e.preventDefault();
-    if (!editingTeam.name.trim()) return alert('チーム名を入力してください。');
+    if (!(editingTeam.teamName || '').trim()) return alert('チーム名を入力してください。');
     if ((editingTeam.profileText || '').length > 150) {
       return alert('プロフィールは150文字以内で入力してください。');
     }
-    
+
     for (let i = 0; i < editingTeam.members.length; i++) {
       const m = editingTeam.members[i];
       if (!m.name.trim()) return alert(`${i + 1}人目のメンバー名を入力してください。`);
@@ -281,7 +284,7 @@ const TeamsPage = () => {
       const today = new Date().toISOString().split('T')[0];
       const teamDocRef = doc(db, 'instructors', editingTeam.leaderLid, 'teams', editingTeam.id);
       await updateDoc(teamDocRef, {
-        name: editingTeam.name.trim(),
+        teamName: editingTeam.teamName.trim(),
         kana: (editingTeam.kana || '').trim(),
         members: formattedMembers,
         memberCount: formattedMembers.length,
@@ -301,7 +304,8 @@ const TeamsPage = () => {
   };
 
   const handleDeleteTeam = async (team) => {
-    if (!window.confirm(`「${team.name}」を削除してもよろしいですか？`)) return;
+    const label = team.teamName || team.name || 'このチーム';
+    if (!window.confirm(`「${label}」を削除してもよろしいですか？`)) return;
     try {
       await deleteDoc(doc(db, 'instructors', team.leaderLid, 'teams', team.id));
       setEditingTeam(null);
@@ -328,7 +332,7 @@ const TeamsPage = () => {
       (team.leaderName || '').toLowerCase().includes(kw) ||
       (team.leaderKana || '').toLowerCase().includes(kw);
     const matchTeam =
-      (team.name || '').toLowerCase().includes(kw) ||
+      (team.teamName || '').toLowerCase().includes(kw) ||
       (team.kana || '').toLowerCase().includes(kw);
     const matchMember = (team.members || []).some(
       (m) => (m.name || '').toLowerCase().includes(kw) || (m.kana || '').toLowerCase().includes(kw)
@@ -632,7 +636,7 @@ const TeamsPage = () => {
                     <tr key={`${team.leaderLid}_${team.id}`} onClick={() => handleOpenEditModal(team)} style={styles.clickableRow}>
                       <td style={{ ...styles.td, fontWeight: 'bold', color: '#2563eb' }}>{team.leaderLid}</td>
                       <td style={styles.td}>{team.leaderName || '-'}</td>
-                      <td style={{ ...styles.td, fontWeight: 'bold' }}>{team.name}</td>
+                      <td style={{ ...styles.td, fontWeight: 'bold' }}>{team.teamName || '-'}</td>
                       <td style={styles.tdCenter}>{team.members?.length ?? team.memberCount ?? 0} 名</td>
                       <td style={styles.td}>
                         {(team.members || []).map((m) => m.name).join('、') || '-'}
@@ -669,8 +673,8 @@ const TeamsPage = () => {
                   チーム名 <span style={styles.required}>*</span>
                   <input
                     type="text"
-                    value={editingTeam.name}
-                    onChange={(e) => setEditingTeam({ ...editingTeam, name: e.target.value })}
+                    value={editingTeam.teamName || ''}
+                    onChange={(e) => setEditingTeam({ ...editingTeam, teamName: e.target.value })}
                     required
                     style={styles.input}
                   />
@@ -713,7 +717,7 @@ const TeamsPage = () => {
                         削除
                       </button>
                     </div>
-                    
+
                     <div style={styles.memberGrid}>
                       <label style={styles.label}>
                         名前 *
@@ -767,13 +771,13 @@ const TeamsPage = () => {
                               style={{ marginLeft: '8px' }}
                             />
                           </label>
-                          
+
                           {/* 選択状況・登録状況の表示 */}
                           {m.documentFile ? (
                             <span style={styles.fileSelectedText}>選択中: {m.documentFile.name}</span>
                           ) : m.documentUrl ? (
                             <span style={{ ...styles.fileSelectedText, color: '#0f172a' }}>
-                              登録済み: {m.documentName || 'ファイルあり'} 
+                              登録済み: {m.documentName || 'ファイルあり'}
                               <a href={m.documentUrl} target="_blank" rel="noreferrer" style={{ marginLeft: '12px', color: '#2563eb', textDecoration: 'underline' }}>
                                 別タブで確認
                               </a>

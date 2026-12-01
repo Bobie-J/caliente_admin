@@ -6,50 +6,71 @@ import { collection, addDoc, getDocs, serverTimestamp } from 'firebase/firestore
 const PREFECTURES = [
   '北海道', '青森県', '岩手県', '宮城県', '秋田県', '山形県', '福島県',
   '茨城県', '栃木県', '群馬県', '埼玉県', '千葉県', '東京都', '神奈川県',
-  '新潟県', '富山県', '石川県', '福井県', '山梨県', 'Nagano', '岐阜県',
+  '新潟県', '富山県', '石川県', '福井県', '山梨県', '長野県', '岐阜県',
   '静岡県', '愛知県', '三重県', '滋賀県', '京都府', '大阪府', '兵庫県',
   '奈良県', '和歌山県', '鳥取県', '島根県', '岡山県', '広島県', '山口県',
   '徳島県', '香川県', '愛媛県', '高知県', '福岡県', '佐賀県', '長崎県',
   '熊本県', '大分県', '宮崎県', '鹿児島県', '沖縄県', 'その他'
-].map(p => p === 'Nagano' ? '長野県' : p); // 念のため修正
+];
 
 const EventsPage = () => {
   const navigate = useNavigate();
 
   const [events, setEvents] = useState([]);
+  // { [eventId]: Array<TeamDoc> }
+  const [teamsByEvent, setTeamsByEvent] = useState({});
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   // 絞り込みフィルター用の状態
   const [filterYear, setFilterYear] = useState('all');
   const [filterPrefecture, setFilterPrefecture] = useState('all');
+  const [leaderKeyword, setLeaderKeyword] = useState('');
+  const [memberKeyword, setMemberKeyword] = useState('');
 
   const [formData, setFormData] = useState({
     name: '',
-    prefecture: '東京都', // デフォルト
-    location: '',       // 会場名
+    prefecture: '東京都',
+    location: '',
     isPublic: true,
     eventDate: '',
     startTime: '',
     endTime: '',
     registerStart: '',
     registerEnd: '',
-    minMembers: 1, // 追加：下限
-    maxMembers: 9  // 追加：上限
+    minMembers: 1,
+    maxMembers: 9
   });
 
-  // Firestoreからイベント一覧を取得
+  // Firestoreからイベント一覧および各イベントのエントリーチームを取得
   const fetchEvents = async () => {
     try {
       setLoading(true);
-      const querySnapshot = await getDocs(collection(db, "events"));
-      const eventList = querySnapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
+      const querySnapshot = await getDocs(collection(db, 'events'));
+      const eventList = querySnapshot.docs.map((d) => ({
+        id: d.id,
+        ...d.data()
       }));
       setEvents(eventList);
+
+      const teamMap = {};
+      await Promise.all(
+        eventList.map(async (ev) => {
+          try {
+            const tSnap = await getDocs(collection(db, 'events', ev.id, 'teams'));
+            teamMap[ev.id] = tSnap.docs.map((tDoc) => ({
+              id: tDoc.id,
+              ...tDoc.data()
+            }));
+          } catch (tErr) {
+            console.error(`イベント(${ev.id})のチーム取得エラー:`, tErr);
+            teamMap[ev.id] = [];
+          }
+        })
+      );
+      setTeamsByEvent(teamMap);
     } catch (error) {
-      console.error("データ取得エラー:", error);
+      console.error('データ取得エラー:', error);
     } finally {
       setLoading(false);
     }
@@ -73,7 +94,7 @@ const EventsPage = () => {
     if (!formData.name) return alert('カリエンテ名を入力してください');
 
     try {
-      await addDoc(collection(db, "events"), {
+      await addDoc(collection(db, 'events'), {
         ...formData,
         teamCount: 0,
         createdAt: serverTimestamp()
@@ -83,13 +104,14 @@ const EventsPage = () => {
       setFormData({
         name: '', prefecture: '東京都', location: '', isPublic: true,
         eventDate: '', startTime: '', endTime: '',
-        registerStart: '', registerEnd: ''
+        registerStart: '', registerEnd: '',
+        minMembers: 1, maxMembers: 9
       });
-      
+
       fetchEvents();
       alert('Firestoreに保存されました！');
     } catch (error) {
-      console.error("保存エラー:", error);
+      console.error('保存エラー:', error);
       alert('保存に失敗しました。');
     }
   };
@@ -98,23 +120,119 @@ const EventsPage = () => {
     navigate(`/events/${eventId}`);
   };
 
+  const handleResetFilters = () => {
+    setFilterYear('all');
+    setFilterPrefecture('all');
+    setLeaderKeyword('');
+    setMemberKeyword('');
+  };
+
   // 本日の日付（YYYY-MM-DD）
   const todayStr = new Date().toISOString().split('T')[0];
 
-  // 絞り込み処理の適用
-  const filteredEvents = events.filter(event => {
+  const normalizedLeaderKw = leaderKeyword.trim().toLowerCase();
+  const normalizedMemberKw = memberKeyword.trim().toLowerCase();
+
+  // 絞り込み処理の適用（開催年・都道府県・代表者・メンバー）
+  const filteredEvents = events.filter((event) => {
     const eventYear = event.eventDate ? event.eventDate.split('-')[0] : '';
     const matchYear = filterYear === 'all' || eventYear === filterYear;
     const matchPref = filterPrefecture === 'all' || event.prefecture === filterPrefecture;
-    return matchYear && matchPref;
+    if (!matchYear || !matchPref) return false;
+
+    const eventTeams = teamsByEvent[event.id] || [];
+
+    // 代表者（またはチーム名）検索
+    const matchLeader =
+      !normalizedLeaderKw ||
+      eventTeams.some((team) => {
+        const leaderName = (team.leaderName || '').toLowerCase();
+        const leaderLid = (team.leaderLid || '').toLowerCase();
+        const tName = (team.teamName || team.name || '').toLowerCase();
+        return (
+          leaderName.includes(normalizedLeaderKw) ||
+          leaderLid.includes(normalizedLeaderKw) ||
+          tName.includes(normalizedLeaderKw)
+        );
+      });
+
+    // メンバー検索（名前・フリガナ・会員No）
+    const matchMember =
+      !normalizedMemberKw ||
+      eventTeams.some((team) =>
+        (team.members || []).some((m) => {
+          const mName = (m.name || '').toLowerCase();
+          const mKana = (m.kana || '').toLowerCase();
+          const mNo = (m.memberNo || '').toLowerCase();
+          return (
+            mName.includes(normalizedMemberKw) ||
+            mKana.includes(normalizedMemberKw) ||
+            mNo.includes(normalizedMemberKw)
+          );
+        })
+      );
+
+    return matchLeader && matchMember;
   });
 
+  // 検索キーワード指定時にヒットしたチーム・メンバーのサマリーを取得
+  const getMatchedSummary = (eventId) => {
+    if (!normalizedLeaderKw && !normalizedMemberKw) return null;
+    const eventTeams = teamsByEvent[eventId] || [];
+
+    const matchedInfo = [];
+    eventTeams.forEach((team) => {
+      const leaderName = team.leaderName || '';
+      const leaderLid = team.leaderLid || '';
+      const tName = team.teamName || team.name || '無題チーム';
+
+      const leaderHit =
+        !normalizedLeaderKw ||
+        leaderName.toLowerCase().includes(normalizedLeaderKw) ||
+        leaderLid.toLowerCase().includes(normalizedLeaderKw) ||
+        tName.toLowerCase().includes(normalizedLeaderKw);
+
+      const hitMembers = (team.members || []).filter((m) => {
+        if (!normalizedMemberKw) return false;
+        return (
+          (m.name || '').toLowerCase().includes(normalizedMemberKw) ||
+          (m.kana || '').toLowerCase().includes(normalizedMemberKw) ||
+          (m.memberNo || '').toLowerCase().includes(normalizedMemberKw)
+        );
+      });
+
+      const memberHit = !normalizedMemberKw || hitMembers.length > 0;
+
+      if (leaderHit && memberHit) {
+        if (normalizedMemberKw && hitMembers.length > 0) {
+          matchedInfo.push(
+            `${tName}（代表: ${leaderName || '-'} / メンバー: ${hitMembers.map((m) => m.name).join('、')}）`
+          );
+        } else {
+          matchedInfo.push(`${tName}（代表: ${leaderName || '-'}）`);
+        }
+      }
+    });
+
+    return matchedInfo;
+  };
+
   // 本日以降開催分 と 過去開催分 に振り分け
-  const upcomingEvents = filteredEvents.filter(event => !event.eventDate || event.eventDate >= todayStr);
-  const pastEvents = filteredEvents.filter(event => event.eventDate && event.eventDate < todayStr);
+  const upcomingEvents = filteredEvents.filter((event) => !event.eventDate || event.eventDate >= todayStr);
+  const pastEvents = filteredEvents.filter((event) => event.eventDate && event.eventDate < todayStr);
 
   // フィルター用：登録されているイベントから存在する年を抽出
-  const availableYears = Array.from(new Set(events.map(e => e.eventDate ? e.eventDate.split('-')[0] : '').filter(Boolean))).sort().reverse();
+  const availableYears = Array.from(
+    new Set(events.map((e) => (e.eventDate ? e.eventDate.split('-')[0] : '')).filter(Boolean))
+  )
+    .sort()
+    .reverse();
+
+  const hasActiveFilter =
+    filterYear !== 'all' ||
+    filterPrefecture !== 'all' ||
+    Boolean(normalizedLeaderKw) ||
+    Boolean(normalizedMemberKw);
 
   return (
     <div style={styles.eventsContainer}>
@@ -126,24 +244,54 @@ const EventsPage = () => {
 
       {/* --- 絞り込みフィルターバー --- */}
       <div style={styles.filterBar}>
-        <div style={styles.filterItem}>
-          <label style={styles.filterLabel}>開催年:</label>
-          <select value={filterYear} onChange={(e) => setFilterYear(e.target.value)} style={styles.select}>
-            <option value="all">すべて</option>
-            {availableYears.map(year => (
-              <option key={year} value={year}>{year}年</option>
-            ))}
-          </select>
-        </div>
+        <div style={styles.filterRow}>
+          <div style={styles.filterItem}>
+            <label style={styles.filterLabel}>開催年:</label>
+            <select value={filterYear} onChange={(e) => setFilterYear(e.target.value)} style={styles.select}>
+              <option value="all">すべて</option>
+              {availableYears.map((year) => (
+                <option key={year} value={year}>{year}年</option>
+              ))}
+            </select>
+          </div>
 
-        <div style={styles.filterItem}>
-          <label style={styles.filterLabel}>都道府県:</label>
-          <select value={filterPrefecture} onChange={(e) => setFilterPrefecture(e.target.value)} style={styles.select}>
-            <option value="all">すべて</option>
-            {PREFECTURES.map(pref => (
-              <option key={pref} value={pref}>{pref}</option>
-            ))}
-          </select>
+          <div style={styles.filterItem}>
+            <label style={styles.filterLabel}>都道府県:</label>
+            <select value={filterPrefecture} onChange={(e) => setFilterPrefecture(e.target.value)} style={styles.select}>
+              <option value="all">すべて</option>
+              {PREFECTURES.map((pref) => (
+                <option key={pref} value={pref}>{pref}</option>
+              ))}
+            </select>
+          </div>
+
+          <div style={styles.filterItem}>
+            <label style={styles.filterLabel}>代表者・チーム:</label>
+            <input
+              type="text"
+              value={leaderKeyword}
+              onChange={(e) => setLeaderKeyword(e.target.value)}
+              placeholder="代表者名・LID・チーム名"
+              style={styles.searchInput}
+            />
+          </div>
+
+          <div style={styles.filterItem}>
+            <label style={styles.filterLabel}>メンバー:</label>
+            <input
+              type="text"
+              value={memberKeyword}
+              onChange={(e) => setMemberKeyword(e.target.value)}
+              placeholder="メンバー名・フリガナ・会員No"
+              style={styles.searchInput}
+            />
+          </div>
+
+          {hasActiveFilter && (
+            <button type="button" onClick={handleResetFilters} style={styles.resetBtn}>
+              条件をリセット
+            </button>
+          )}
         </div>
       </div>
 
@@ -174,20 +322,31 @@ const EventsPage = () => {
                 </td>
               </tr>
             ) : (
-              upcomingEvents.map((event) => (
-                <tr key={event.id} onClick={() => handleRowClick(event.id)} style={styles.clickableRow}>
-                  <td style={{ ...styles.td, fontWeight: 'bold' }}>{event.name}</td>
-                  <td style={styles.td}>{event.prefecture || '-'}</td>
-                  <td style={styles.td}>{event.location || '-'}</td>
-                  <td style={styles.td}>{event.isPublic ? '✔' : '-'}</td>
-                  <td style={styles.td}>{event.teamCount || 0}</td>
-                  <td style={styles.td}>{event.eventDate || '-'}</td>
-                  <td style={styles.td}>{event.startTime || '-'}</td>
-                  <td style={styles.td}>{event.endTime || '-'}</td>
-                  <td style={styles.td}>{event.registerStart || '-'}</td>
-                  <td style={styles.td}>{event.registerEnd || '-'}</td>
-                </tr>
-              ))
+              upcomingEvents.map((event) => {
+                const matchedSummary = getMatchedSummary(event.id);
+                const actualCount = (teamsByEvent[event.id] || []).length;
+                return (
+                  <tr key={event.id} onClick={() => handleRowClick(event.id)} style={styles.clickableRow}>
+                    <td style={{ ...styles.td, fontWeight: 'bold' }}>
+                      <div>{event.name}</div>
+                      {matchedSummary && matchedSummary.length > 0 && (
+                        <div style={styles.matchBadgeText}>
+                          該当: {matchedSummary.join(' / ')}
+                        </div>
+                      )}
+                    </td>
+                    <td style={styles.td}>{event.prefecture || '-'}</td>
+                    <td style={styles.td}>{event.location || '-'}</td>
+                    <td style={styles.td}>{event.isPublic ? '✔' : '-'}</td>
+                    <td style={styles.td}>{teamsByEvent[event.id] ? actualCount : (event.teamCount || 0)}</td>
+                    <td style={styles.td}>{event.eventDate || '-'}</td>
+                    <td style={styles.td}>{event.startTime || '-'}</td>
+                    <td style={styles.td}>{event.endTime || '-'}</td>
+                    <td style={styles.td}>{event.registerStart || '-'}</td>
+                    <td style={styles.td}>{event.registerEnd || '-'}</td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -229,20 +388,31 @@ const EventsPage = () => {
                   </td>
                 </tr>
               ) : (
-                pastEvents.map((event) => (
-                  <tr key={event.id} onClick={() => handleRowClick(event.id)} style={styles.clickableRow}>
-                    <td style={{ ...styles.td, fontWeight: 'bold', color: '#64748b' }}>{event.name}</td>
-                    <td style={styles.td}>{event.prefecture || '-'}</td>
-                    <td style={styles.td}>{event.location || '-'}</td>
-                    <td style={styles.td}>{event.isPublic ? '✔' : '-'}</td>
-                    <td style={styles.td}>{event.teamCount || 0}</td>
-                    <td style={styles.td}>{event.eventDate || '-'}</td>
-                    <td style={styles.td}>{event.startTime || '-'}</td>
-                    <td style={styles.td}>{event.endTime || '-'}</td>
-                    <td style={styles.td}>{event.registerStart || '-'}</td>
-                    <td style={styles.td}>{event.registerEnd || '-'}</td>
-                  </tr>
-                ))
+                pastEvents.map((event) => {
+                  const matchedSummary = getMatchedSummary(event.id);
+                  const actualCount = (teamsByEvent[event.id] || []).length;
+                  return (
+                    <tr key={event.id} onClick={() => handleRowClick(event.id)} style={styles.clickableRow}>
+                      <td style={{ ...styles.td, fontWeight: 'bold', color: '#64748b' }}>
+                        <div>{event.name}</div>
+                        {matchedSummary && matchedSummary.length > 0 && (
+                          <div style={styles.matchBadgeText}>
+                            該当: {matchedSummary.join(' / ')}
+                          </div>
+                        )}
+                      </td>
+                      <td style={styles.td}>{event.prefecture || '-'}</td>
+                      <td style={styles.td}>{event.location || '-'}</td>
+                      <td style={styles.td}>{event.isPublic ? '✔' : '-'}</td>
+                      <td style={styles.td}>{teamsByEvent[event.id] ? actualCount : (event.teamCount || 0)}</td>
+                      <td style={styles.td}>{event.eventDate || '-'}</td>
+                      <td style={styles.td}>{event.startTime || '-'}</td>
+                      <td style={styles.td}>{event.endTime || '-'}</td>
+                      <td style={styles.td}>{event.registerStart || '-'}</td>
+                      <td style={styles.td}>{event.registerEnd || '-'}</td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -264,7 +434,7 @@ const EventsPage = () => {
                 <label style={styles.label}>
                   都道府県:
                   <select name="prefecture" value={formData.prefecture} onChange={handleChange} style={styles.input}>
-                    {PREFECTURES.map(pref => (
+                    {PREFECTURES.map((pref) => (
                       <option key={pref} value={pref}>{pref}</option>
                     ))}
                   </select>
@@ -315,10 +485,14 @@ const styles = {
   eventsHeader: { marginBottom: '15px' },
   title: { fontSize: '1.5rem', fontWeight: 'bold', color: '#1e293b', margin: 0 },
   subTitle: { fontSize: '1.1rem', color: '#64748b', fontWeight: 'normal' },
-  filterBar: { display: 'flex', gap: '20px', marginBottom: '15px', background: '#f1f5f9', padding: '12px 16px', borderRadius: '8px' },
+  filterBar: { marginBottom: '15px', background: '#f1f5f9', padding: '12px 16px', borderRadius: '8px' },
+  filterRow: { display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' },
   filterItem: { display: 'flex', alignItems: 'center', gap: '8px' },
-  filterLabel: { fontSize: '0.9rem', fontWeight: 'bold', color: '#334155' },
+  filterLabel: { fontSize: '0.9rem', fontWeight: 'bold', color: '#334155', whiteSpace: 'nowrap' },
   select: { padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#fff', fontSize: '0.9rem' },
+  searchInput: { padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#fff', fontSize: '0.9rem', minWidth: '180px' },
+  resetBtn: { padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#fff', color: '#475569', fontSize: '0.82rem', fontWeight: 'bold', cursor: 'pointer', marginLeft: 'auto' },
+  matchBadgeText: { fontSize: '0.78rem', fontWeight: 'normal', color: '#1e40af', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '4px', padding: '2px 6px', marginTop: '4px', display: 'inline-block', whiteSpace: 'normal' },
   sectionSubTitle: { fontSize: '1.2rem', fontWeight: 'bold', color: '#334155', marginBottom: '10px' },
   tableWrapper: { background: '#ffffff', borderRadius: '12px', border: '1px solid #cbd5e1', overflowX: 'auto', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' },
   eventsTable: { width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.9rem' },
