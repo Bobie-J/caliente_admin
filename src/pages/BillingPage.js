@@ -1,7 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import emailjs from '@emailjs/browser';
 import { db } from '../config/firebase';
-import { collection, getDocs, doc, setDoc, getDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, setDoc } from 'firebase/firestore';
+
+const PUBLIC_SITE_BASE_URL = (
+  process.env.REACT_APP_PUBLIC_SITE_URL || window.location.origin || ''
+).replace(/\/+$/, '');
+
+const EMAILJS_BILLING_TEMPLATE_ID =
+  process.env.REACT_APP_EMAILJS_TEMPLATE_ID_BILLING ||
+  process.env.REACT_APP_EMAILJS_TEMPLATE_ID ||
+  '';
 
 const PREFECTURES = [
   '北海道', '青森県', '岩手県', '宮城県', '秋田県', '山形県', '福島県',
@@ -13,18 +23,36 @@ const PREFECTURES = [
   '熊本県', '大分県', '宮崎県', '鹿児島県', '沖縄県', 'その他'
 ];
 
+const formatTodaySlash = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}/${m}/${d}`;
+};
+
+const buildBillDocId = (eventId, rep) => {
+  const rawIdentifier = (rep.repEmail || rep.repLid || rep.repName || 'unknown').trim();
+  const safeIdentifier = rawIdentifier.replace(/[/#?%]/g, '_');
+  return `${eventId}_${safeIdentifier}`;
+};
+
+const buildStatementUrl = (billDocId) => {
+  return `${PUBLIC_SITE_BASE_URL}/billing/statement/${encodeURIComponent(billDocId)}`;
+};
+
 const BillingPage = () => {
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
   const [events, setEvents] = useState([]);
-  const [billingsMap, setBillingsMap] = useState({}); // eventId -> billingData list or map
+  const [billingsMap, setBillingsMap] = useState({}); // eventId -> { [repKeyOrName]: billingData }
   const [selectedEventId, setSelectedEventId] = useState('');
   const [eventTeams, setEventTeams] = useState([]);
   const [instructorsMap, setInstructorsMap] = useState(new Map());
   const [representativesSummary, setRepresentativesSummary] = useState([]);
 
-  // 明細書モーダル表示用のステート
+  // 明細書モーダル表示用のステート（管理画面内プレビュー用）
   const [activeBillModal, setActiveBillModal] = useState(null); // { event, rep, billingRecord }
 
   // ステップ管理
@@ -61,20 +89,26 @@ const BillingPage = () => {
         instSnap.docs.forEach(d => {
           const data = d.data();
           instMap.set(d.id, data);
+          if (data.lid) instMap.set(data.lid, data);
           if (data.name) instMap.set(data.name, data);
         });
         setInstructorsMap(instMap);
 
         // Billings 取得（eventIdごとの代表者別明細も保持）
         const billingsSnap = await getDocs(collection(db, 'billings'));
-        const billingDataMap = {}; // eventId -> { [repName]: billingDoc }
+        const billingDataMap = {}; // eventId -> { [repEmail || repName]: billingDoc }
         billingsSnap.docs.forEach(d => {
-          const bData = d.data();
+          const bData = { id: d.id, ...d.data() };
           if (bData.eventId) {
             if (!billingDataMap[bData.eventId]) {
               billingDataMap[bData.eventId] = {};
             }
-            billingDataMap[bData.eventId][bData.repName] = bData;
+            if (bData.repEmail) {
+              billingDataMap[bData.eventId][bData.repEmail] = bData;
+            }
+            if (bData.repName) {
+              billingDataMap[bData.eventId][bData.repName] = bData;
+            }
           }
         });
         setBillingsMap(billingDataMap);
@@ -139,7 +173,7 @@ const BillingPage = () => {
         const repName = team.leaderName || '代表者未設定';
         let repEmail = team.leaderEmail || team.email || '';
         const leaderLid = team.leaderLid || team.lid || '';
-        
+
         if (!repEmail && leaderLid && instructorsMap.has(leaderLid)) {
           repEmail = instructorsMap.get(leaderLid).email || '';
         }
@@ -154,6 +188,7 @@ const BillingPage = () => {
             repKey,
             repName,
             repEmail,
+            repLid: leaderLid,
             teams: [],
             teamCount: 0,
             memberCount: 0,
@@ -164,35 +199,60 @@ const BillingPage = () => {
         }
 
         const repData = repMap.get(repKey);
+        if (!repData.repLid && leaderLid) {
+          repData.repLid = leaderLid;
+        }
         repData.teams.push(team);
         repData.teamCount += 1;
 
-        const leaderMemberNo = team.leaderMemberNo || team.memberNo || (instructorsMap.has(leaderLid) ? instructorsMap.get(leaderLid).memberNo : '') || '';
+        const leaderMemberNo =
+          team.leaderMemberNo ||
+          team.memberNo ||
+          (leaderLid && instructorsMap.has(leaderLid) ? instructorsMap.get(leaderLid).memberNo : '') ||
+          '';
         const leaderIsMember = Boolean(leaderMemberNo);
 
         if (leaderIsMember) {
           repData.memberCount += 1;
-          repData.detailedMembers.push({ name: `${repName} (代表)`, status: '会員 (会員No:' + leaderMemberNo + ')' });
+          repData.detailedMembers.push({
+            name: `${repName} (代表)`,
+            status: '会員 (会員No:' + leaderMemberNo + ')'
+          });
         } else {
           repData.generalCount += 1;
-          repData.detailedMembers.push({ name: `${repName} (代表)`, status: '一般' });
+          repData.detailedMembers.push({
+            name: `${repName} (代表)`,
+            status: '一般'
+          });
         }
 
         const members = team.members || [];
         members.forEach(m => {
           const isU18 = m.isUnder18 || false;
-          const memberNo = m.memberNo || (m.lid && instructorsMap.has(m.lid) ? instructorsMap.get(m.lid).memberNo : '') || '';
+          const memberNo =
+            m.memberNo ||
+            (m.lid && instructorsMap.has(m.lid) ? instructorsMap.get(m.lid).memberNo : '') ||
+            '';
           const hasMemberNo = Boolean(memberNo);
 
           if (isU18) {
             repData.under18Count += 1;
-            repData.detailedMembers.push({ name: m.name || '名前なし', status: '18歳以下 (証明書確認済)' });
+            repData.detailedMembers.push({
+              name: m.name || '名前なし',
+              status: '18歳以下 (証明書確認済)'
+            });
           } else if (hasMemberNo) {
             repData.memberCount += 1;
-            repData.detailedMembers.push({ name: m.name || '名前なし', status: '会員 (会員No:' + memberNo + ')' });
+            repData.detailedMembers.push({
+              name: m.name || '名前なし',
+              status: '会員 (会員No:' + memberNo + ')'
+            });
           } else {
             repData.generalCount += 1;
-            repData.detailedMembers.push({ name: m.name || '名前なし', status: '一般' });
+            repData.detailedMembers.push({
+              name: m.name || '名前なし',
+              status: '一般'
+            });
           }
         });
       });
@@ -201,7 +261,9 @@ const BillingPage = () => {
       setRepresentativesSummary(summaries);
 
       const initialChecks = {};
-      summaries.forEach(s => { initialChecks[s.repKey] = true; });
+      summaries.forEach(s => {
+        initialChecks[s.repKey] = true;
+      });
       setSelectedRepsForEmail(initialChecks);
       setSelectAllReps(true);
       setExpandedReps({});
@@ -244,54 +306,75 @@ const BillingPage = () => {
     return entryTotal + memberTotal + generalTotal + u18Total;
   };
 
-  // 1. 明細書作成ボタン
+  const buildBillingPayloadForRep = (rep, batchId, issueDateStr, status = 'created') => {
+    const u18FeeToApply = Math.min(pricingConfig.under18Fee, pricingConfig.memberFee);
+    const billDocId = buildBillDocId(selectedEventId, rep);
+    const statementUrl = buildStatementUrl(billDocId);
+
+    const breakdown = {
+      teamCount: rep.teamCount,
+      entryFeeTotal: rep.teamCount * pricingConfig.entryFee,
+      memberCount: rep.memberCount,
+      memberFeeTotal: rep.memberCount * pricingConfig.memberFee,
+      generalCount: rep.generalCount,
+      generalFeeTotal: rep.generalCount * pricingConfig.generalFee,
+      under18Count: rep.under18Count,
+      under18FeeTotal: rep.under18Count * u18FeeToApply,
+      totalAmount: calculateTotalAmount(rep)
+    };
+
+    const payload = {
+      id: billDocId,
+      billId: billDocId,
+      eventId: selectedEventId,
+      batchId,
+      repName: rep.repName,
+      repEmail: rep.repEmail || '',
+      repLid: rep.repLid || '',
+      teams: rep.teams.map(t => t.teamName || t.name || '無題チーム'),
+      breakdown,
+      pricingConfig,
+      dueDate: pricingConfig.dueDate || '',
+      issueDate: issueDateStr,
+      statementUrl,
+      updatedAt: new Date().toISOString(),
+      status
+    };
+
+    return { billDocId, payload };
+  };
+
+  // 1. 明細書作成・更新ボタン（最後にクリックした日付を発行日として保存）
   const handleGenerateBills = async () => {
     try {
       setSubmitting(true);
       const billingBatchId = `bill_${Date.now()}`;
-      const todayStr = new Date().toISOString().split('T')[0].replace(/-/g, '/');
+      const issuedDateStr = formatTodaySlash();
 
       const updatedMapForEvent = {};
 
       for (const rep of representativesSummary) {
-        const u18FeeToApply = Math.min(pricingConfig.under18Fee, pricingConfig.memberFee);
-        const breakdown = {
-          teamCount: rep.teamCount,
-          entryFeeTotal: rep.teamCount * pricingConfig.entryFee,
-          memberCount: rep.memberCount,
-          memberFeeTotal: rep.memberCount * pricingConfig.memberFee,
-          generalCount: rep.generalCount,
-          generalFeeTotal: rep.generalCount * pricingConfig.generalFee,
-          under18Count: rep.under18Count,
-          under18FeeTotal: rep.under18Count * u18FeeToApply,
-          totalAmount: calculateTotalAmount(rep)
-        };
+        const { billDocId, payload } = buildBillingPayloadForRep(
+          rep,
+          billingBatchId,
+          issuedDateStr,
+          'created'
+        );
+        await setDoc(doc(db, 'billings', billDocId), payload, { merge: true });
 
-        const billDocId = `${selectedEventId}_${rep.repEmail || rep.repName}`;
-        const billingPayload = {
-          eventId: selectedEventId,
-          batchId: billingBatchId,
-          repName: rep.repName,
-          repEmail: rep.repEmail,
-          teams: rep.teams.map(t => t.name),
-          breakdown,
-          pricingConfig,
-          dueDate: pricingConfig.dueDate || '',
-          issueDate: todayStr, // 明細書作成日
-          updatedAt: new Date().toISOString(),
-          status: 'created'
-        };
-
-        await setDoc(doc(db, 'billings', billDocId), billingPayload, { merge: true });
-        updatedMapForEvent[rep.repName] = billingPayload;
+        if (rep.repEmail) updatedMapForEvent[rep.repEmail] = payload;
+        if (rep.repName) updatedMapForEvent[rep.repName] = payload;
       }
 
       setBillingsMap(prev => ({
         ...prev,
-        [selectedEventId]: updatedMapForEvent
+        [selectedEventId]: {
+          ...(prev[selectedEventId] || {}),
+          ...updatedMapForEvent
+        }
       }));
 
-      alert('全代表者の明細書を作成・更新しました！');
+      alert(`全代表者の明細書を作成・更新しました！（発行日: ${issuedDateStr}）`);
     } catch (err) {
       console.error('明細書作成エラー:', err);
       alert('明細書の作成に失敗しました。');
@@ -300,25 +383,107 @@ const BillingPage = () => {
     }
   };
 
-  // 2. メール送信ボタン
+  // 2. メール送信ボタン（EmailJSで代表者ごとの個別明細書リンクを送信）
   const handleSendEmails = async () => {
     const targetReps = representativesSummary.filter(rep => selectedRepsForEmail[rep.repKey]);
     if (targetReps.length === 0) {
       return alert('メールを送信する代表者が選択されていません。');
     }
-    if (!window.confirm(`選択された ${targetReps.length} 名の代表者へ案内メールを送信します。よろしいですか？`)) {
+
+    const sendableReps = targetReps.filter(rep => Boolean((rep.repEmail || '').trim()));
+    const skippedReps = targetReps.filter(rep => !(rep.repEmail || '').trim());
+
+    if (sendableReps.length === 0) {
+      return alert('選択された代表者に有効なメールアドレスが登録されていません。');
+    }
+
+    const serviceId = process.env.REACT_APP_EMAILJS_SERVICE_ID || '';
+    const templateId = EMAILJS_BILLING_TEMPLATE_ID;
+    const publicKey = process.env.REACT_APP_EMAILJS_PUBLIC_KEY || '';
+
+    if (!serviceId || !templateId || !publicKey) {
+      return alert(
+        'EmailJSの環境変数（REACT_APP_EMAILJS_SERVICE_ID / REACT_APP_EMAILJS_TEMPLATE_ID_BILLING / REACT_APP_EMAILJS_PUBLIC_KEY）を確認してください。'
+      );
+    }
+
+    const confirmLines = [
+      `選択された ${sendableReps.length} 名の代表者へ請求明細書メールを送信します。よろしいですか？`,
+      '',
+      ...sendableReps.map(r => `・${r.repName} <${r.repEmail}>（合計: ¥${calculateTotalAmount(r).toLocaleString()}）`)
+    ];
+    if (skippedReps.length > 0) {
+      confirmLines.push(
+        '',
+        `※メールアドレス未登録のためスキップ: ${skippedReps.map(r => r.repName).join('、')}`
+      );
+    }
+
+    if (!window.confirm(confirmLines.join('\n'))) {
       return;
     }
 
     try {
       setSubmitting(true);
-      for (const rep of targetReps) {
-        console.log(`[メール送信完了] 宛先: ${rep.repEmail}, 代表者: ${rep.repName}`);
+      const selectedEventObj = events.find(e => e.id === selectedEventId) || {};
+      const todayStr = formatTodaySlash();
+      const sendBatchId = `bill_send_${Date.now()}`;
+      const updatedMapForEvent = {};
+
+      for (const rep of sendableReps) {
+        const existingRecord =
+          billingsMap[selectedEventId]?.[rep.repEmail] ||
+          billingsMap[selectedEventId]?.[rep.repName];
+
+        const effectiveIssueDate = existingRecord?.issueDate || todayStr;
+
+        const { billDocId, payload } = buildBillingPayloadForRep(
+          rep,
+          existingRecord?.batchId || sendBatchId,
+          effectiveIssueDate,
+          'sent'
+        );
+
+        await setDoc(
+          doc(db, 'billings', billDocId),
+          {
+            ...payload,
+            sentAt: new Date().toISOString()
+          },
+          { merge: true }
+        );
+
+        const templateParams = {
+          to_email: rep.repEmail.trim(),
+          recipient_name: rep.repName,
+          team_names: rep.teams.map(t => t.teamName || t.name || '無題チーム').join('、 '),
+          event_name: selectedEventObj.name || '',
+          event_date: selectedEventObj.date || selectedEventObj.eventDate || '未定',
+          event_location: `${selectedEventObj.prefecture || ''} ${selectedEventObj.location || ''}`.trim() || '未設定',
+          issue_date: payload.issueDate,
+          due_date: payload.dueDate || '未設定',
+          total_amount: `¥${payload.breakdown.totalAmount.toLocaleString()}`,
+          statement_url: payload.statementUrl
+        };
+
+        await emailjs.send(serviceId, templateId, templateParams, publicKey);
+
+        if (rep.repEmail) updatedMapForEvent[rep.repEmail] = payload;
+        if (rep.repName) updatedMapForEvent[rep.repName] = payload;
       }
-      alert(`選択された ${targetReps.length} 名の代表者へメールを送信しました！`);
+
+      setBillingsMap(prev => ({
+        ...prev,
+        [selectedEventId]: {
+          ...(prev[selectedEventId] || {}),
+          ...updatedMapForEvent
+        }
+      }));
+
+      alert(`選択された ${sendableReps.length} 名の代表者へ個別明細書リンク付きメールを送信しました！`);
     } catch (err) {
       console.error('メール送信エラー:', err);
-      alert('メール送信に失敗しました。');
+      alert('メール送信に失敗しました。EmailJSの設定やコンソールログをご確認ください。');
     } finally {
       setSubmitting(false);
     }
@@ -349,6 +514,57 @@ const BillingPage = () => {
 
   return (
     <div style={styles.container}>
+      {/* 印刷・PDF保存時にモーダル内の明細書1枚だけを出力するための専用CSS */}
+      <style>{`
+        @media print {
+          @page {
+            size: A4 portrait;
+            margin: 12mm;
+          }
+          body * {
+            visibility: hidden !important;
+          }
+          .no-print,
+          .no-print * {
+            display: none !important;
+            visibility: hidden !important;
+          }
+          .invoice-print-modal-overlay {
+            position: static !important;
+            inset: auto !important;
+            background: transparent !important;
+            padding: 0 !important;
+            display: block !important;
+            overflow: visible !important;
+          }
+          .invoice-print-modal-content {
+            position: static !important;
+            max-width: none !important;
+            width: 100% !important;
+            max-height: none !important;
+            overflow: visible !important;
+            box-shadow: none !important;
+            padding: 0 !important;
+            margin: 0 !important;
+          }
+          #invoice-print-area,
+          #invoice-print-area * {
+            visibility: visible !important;
+          }
+          #invoice-print-area {
+            position: absolute !important;
+            left: 0 !important;
+            top: 0 !important;
+            width: 100% !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            background: #ffffff !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+        }
+      `}</style>
+
       <h1 style={styles.pageTitle}>請求・明細書発行管理</h1>
       <p style={styles.desc}>イベントごとのエントリー料や参加費を集計し、代表者への一括請求・明細書発行を行います。</p>
 
@@ -410,7 +626,12 @@ const BillingPage = () => {
             {(filterPref !== 'all' || filterLocationQuery || filterDateQuery || filterStatus !== 'all') && (
               <button
                 type="button"
-                onClick={() => { setFilterPref('all'); setFilterLocationQuery(''); setFilterDateQuery(''); setFilterStatus('all'); }}
+                onClick={() => {
+                  setFilterPref('all');
+                  setFilterLocationQuery('');
+                  setFilterDateQuery('');
+                  setFilterStatus('all');
+                }}
                 style={styles.clearFilterBtn}
               >
                 リセット
@@ -487,9 +708,11 @@ const BillingPage = () => {
                         <td style={{ ...styles.td, fontWeight: 'bold', cursor: 'pointer' }}>
                           <span style={{ color: '#2563eb', marginRight: '6px' }}>{isExpanded ? '▼' : '▶'}</span>
                           {rep.repName}
-                          <div style={{ fontSize: '0.78rem', color: '#2563eb', fontWeight: 'normal', marginLeft: '16px' }}>{rep.repEmail || '⚠️ メールアドレス未登録'}</div>
+                          <div style={{ fontSize: '0.78rem', color: '#2563eb', fontWeight: 'normal', marginLeft: '16px' }}>
+                            {rep.repEmail || '⚠️ メールアドレス未登録'}
+                          </div>
                         </td>
-                        <td style={styles.td}>{rep.teams.map(t => t.name).join(', ')}</td>
+                        <td style={styles.td}>{rep.teams.map(t => t.teamName || t.name).join(', ')}</td>
                         <td style={styles.tdCenter}>{rep.teamCount} チーム</td>
                         <td style={styles.tdCenter}>{rep.memberCount} 人</td>
                         <td style={styles.tdCenter}>{rep.generalCount} 人</td>
@@ -505,7 +728,15 @@ const BillingPage = () => {
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '8px' }}>
                               {rep.detailedMembers.map((m, mIdx) => (
                                 <div key={mIdx} style={{ backgroundColor: '#fff', padding: '6px 10px', borderRadius: '4px', border: '1px solid #e2e8f0', fontSize: '0.82rem' }}>
-                                  <strong>・{m.name}</strong>：<span style={{ color: m.status.includes('会員') ? '#2563eb' : m.status.includes('18歳以下') ? '#b45309' : '#475569', fontWeight: 'bold' }}>{m.status}</span>
+                                  <strong>・{m.name}</strong>：
+                                  <span
+                                    style={{
+                                      color: m.status.includes('会員') ? '#2563eb' : m.status.includes('18歳以下') ? '#b45309' : '#475569',
+                                      fontWeight: 'bold'
+                                    }}
+                                  >
+                                    {m.status}
+                                  </span>
                                 </div>
                               ))}
                             </div>
@@ -591,7 +822,9 @@ const BillingPage = () => {
           <div style={{ margin: '20px 0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#eff6ff', padding: '16px', borderRadius: '8px', border: '1px solid #bfdbfe' }}>
             <div>
               <strong>① 明細書の一括作成・更新</strong>
-              <div style={{ fontSize: '0.82rem', color: '#475569', marginTop: '2px' }}>上の設定金額をもとに、全代表者の明細書を作成または上書き保存します。</div>
+              <div style={{ fontSize: '0.82rem', color: '#475569', marginTop: '2px' }}>
+                上の設定金額をもとに、全代表者の明細書を作成または上書き保存します（発行日もこのボタンの実行日に更新されます）。
+              </div>
             </div>
             <button type="button" onClick={handleGenerateBills} disabled={submitting} style={styles.executeBtn}>
               {submitting ? '処理中...' : '📝 全チームの明細書を作成・更新する'}
@@ -620,7 +853,7 @@ const BillingPage = () => {
                   <th style={styles.th}>チーム数</th>
                   <th style={styles.th}>内訳 (エントリー / 会員 / 一般 / 18歳以下)</th>
                   <th style={{ ...styles.th, textAlign: 'right' }}>合計請求金額</th>
-                  <th style={{ ...styles.th, textAlign: 'center', width: '130px' }}>明細書確認</th>
+                  <th style={{ ...styles.th, textAlign: 'center', width: '140px' }}>明細書確認</th>
                 </tr>
               </thead>
               <tbody>
@@ -628,7 +861,11 @@ const BillingPage = () => {
                   const u18Fee = Math.min(pricingConfig.under18Fee, pricingConfig.memberFee);
                   const total = calculateTotalAmount(rep);
                   const isChecked = Boolean(selectedRepsForEmail[rep.repKey]);
-                  const billingRecord = billingsMap[selectedEventId]?.[rep.repName];
+                  const billingRecord =
+                    billingsMap[selectedEventId]?.[rep.repEmail] ||
+                    billingsMap[selectedEventId]?.[rep.repName];
+                  const billDocId = billingRecord?.id || buildBillDocId(selectedEventId, rep);
+                  const statementUrl = billingRecord?.statementUrl || buildStatementUrl(billDocId);
 
                   return (
                     <tr key={idx} style={styles.tr}>
@@ -642,7 +879,15 @@ const BillingPage = () => {
                       </td>
                       <td style={styles.td}>
                         <div style={{ fontWeight: 'bold' }}>{rep.repName}</div>
-                        <div style={{ fontSize: '0.78rem', color: '#2563eb' }}>{rep.repEmail || '⚠️ メールアドレス未登録'}</div>
+                        <div style={{ fontSize: '0.78rem', color: '#2563eb' }}>
+                          {rep.repEmail || '⚠️ メールアドレス未登録'}
+                        </div>
+                        <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px', wordBreak: 'break-all' }}>
+                          個別URL: {statementUrl}
+                        </div>
+                        <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '2px' }}>
+                          発行日: {billingRecord?.issueDate || '未発行'}
+                        </div>
                       </td>
                       <td style={styles.tdCenter}>{rep.teamCount} チーム</td>
                       <td style={styles.td}>
@@ -654,7 +899,29 @@ const BillingPage = () => {
                       <td style={styles.tdCenter}>
                         <button
                           type="button"
-                          onClick={() => setActiveBillModal({ event: selectedEventData, rep, billingRecord: billingRecord || { breakdown: { teamCount: rep.teamCount, entryFeeTotal: rep.teamCount * pricingConfig.entryFee, memberCount: rep.memberCount, memberFeeTotal: rep.memberCount * pricingConfig.memberFee, generalCount: rep.generalCount, generalFeeTotal: rep.generalCount * pricingConfig.generalFee, under18Count: rep.under18Count, under18FeeTotal: rep.under18Count * u18Fee, totalAmount: total }, dueDate: pricingConfig.dueDate, issueDate: new Date().toISOString().split('T')[0].replace(/-/g, '/') } })}
+                          onClick={() =>
+                            setActiveBillModal({
+                              event: selectedEventData,
+                              rep,
+                              billingRecord: billingRecord || {
+                                id: billDocId,
+                                statementUrl,
+                                breakdown: {
+                                  teamCount: rep.teamCount,
+                                  entryFeeTotal: rep.teamCount * pricingConfig.entryFee,
+                                  memberCount: rep.memberCount,
+                                  memberFeeTotal: rep.memberCount * pricingConfig.memberFee,
+                                  generalCount: rep.generalCount,
+                                  generalFeeTotal: rep.generalCount * pricingConfig.generalFee,
+                                  under18Count: rep.under18Count,
+                                  under18FeeTotal: rep.under18Count * u18Fee,
+                                  totalAmount: total
+                                },
+                                dueDate: pricingConfig.dueDate,
+                                issueDate: ''
+                              }
+                            })
+                          }
                           style={styles.viewBillBtn}
                         >
                           📄 明細書を表示
@@ -677,21 +944,39 @@ const BillingPage = () => {
       )}
 
       {/* =========================================================
-          Web明細書プレビュー用モーダル (添付画像完全再現)
+          Web明細書プレビュー用モーダル (管理画面確認用)
          ========================================================= */}
       {activeBillModal && (
-        <div style={styles.modalOverlay}>
-          <div style={styles.modalContent}>
-            <div style={styles.modalHeaderNoPrint}>
+        <div className="invoice-print-modal-overlay" style={styles.modalOverlay}>
+          <div className="invoice-print-modal-content" style={styles.modalContent}>
+            <div className="no-print" style={styles.modalHeaderNoPrint}>
               <button type="button" onClick={() => window.print()} style={styles.printBtn}>🖨️ 印刷 / PDF保存</button>
               <button type="button" onClick={() => setActiveBillModal(null)} style={styles.closeModalBtn}>✕ 閉じる</button>
             </div>
 
-            {/* 明細書本体のペーパーレイアウト */}
-            <div style={styles.invoicePaper}>
+            {activeBillModal.billingRecord?.statementUrl && (
+              <div
+                className="no-print"
+                style={{
+                  marginBottom: '12px',
+                  padding: '8px 12px',
+                  backgroundColor: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '6px',
+                  fontSize: '0.82rem',
+                  color: '#334155',
+                  wordBreak: 'break-all'
+                }}
+              >
+                <strong>代表者閲覧用URL:</strong> {activeBillModal.billingRecord.statementUrl}
+              </div>
+            )}
+
+            {/* 明細書本体のペーパーレイアウト（印刷対象） */}
+            <div id="invoice-print-area" style={styles.invoicePaper}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '20px' }}>
                 <div style={{ fontSize: '0.85rem' }}>
-                  発行日 {activeBillModal.billingRecord?.issueDate || new Date().toISOString().split('T')[0].replace(/-/g, '/')}
+                  発行日 {activeBillModal.billingRecord?.issueDate || '未発行'}
                 </div>
               </div>
 

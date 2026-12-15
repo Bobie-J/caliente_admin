@@ -13,12 +13,27 @@ const PREFECTURES = [
   '熊本県', '大分県', '宮崎県', '鹿児島県', '沖縄県', 'その他'
 ];
 
+const INITIAL_FORM = {
+  name: '',
+  prefecture: '東京都',
+  location: '',
+  isPublic: true,
+  eventDate: '',
+  startTime: '',
+  endTime: '',
+  registerStart: '',
+  registerEnd: '',
+  minMembers: 1,
+  maxMembers: 9,
+  instructorIds: []
+};
+
 const EventsPage = () => {
   const navigate = useNavigate();
 
   const [events, setEvents] = useState([]);
-  // { [eventId]: Array<TeamDoc> }
   const [teamsByEvent, setTeamsByEvent] = useState({});
+  const [eligibleInstructors, setEligibleInstructors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
@@ -28,24 +43,19 @@ const EventsPage = () => {
   const [leaderKeyword, setLeaderKeyword] = useState('');
   const [memberKeyword, setMemberKeyword] = useState('');
 
-  const [formData, setFormData] = useState({
-    name: '',
-    prefecture: '東京都',
-    location: '',
-    isPublic: true,
-    eventDate: '',
-    startTime: '',
-    endTime: '',
-    registerStart: '',
-    registerEnd: '',
-    minMembers: 1,
-    maxMembers: 9
-  });
+  const [formData, setFormData] = useState(INITIAL_FORM);
 
-  // Firestoreからイベント一覧および各イベントのエントリーチームを取得
-  const fetchEvents = async () => {
+  const fetchEventsAndInstructors = async () => {
     try {
       setLoading(true);
+
+      // ZES / JAMMER の代表者を取得
+      const instSnap = await getDocs(collection(db, 'instructors'));
+      const filteredInst = instSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((inst) => ['ZES', 'JAMMER'].includes(inst.role));
+      setEligibleInstructors(filteredInst);
+
       const querySnapshot = await getDocs(collection(db, 'events'));
       const eventList = querySnapshot.docs.map((d) => ({
         id: d.id,
@@ -77,38 +87,55 @@ const EventsPage = () => {
   };
 
   useEffect(() => {
-    fetchEvents();
+    fetchEventsAndInstructors();
   }, []);
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
-    setFormData({
-      ...formData,
+    setFormData((prev) => ({
+      ...prev,
       [name]: type === 'checkbox' ? checked : value
+    }));
+  };
+
+  const handleToggleInstructor = (instructorId) => {
+    setFormData((prev) => {
+      const exists = prev.instructorIds.includes(instructorId);
+      return {
+        ...prev,
+        instructorIds: exists
+          ? prev.instructorIds.filter((id) => id !== instructorId)
+          : [...prev.instructorIds, instructorId]
+      };
     });
   };
 
-  // Firestoreへデータを新規登録
   const handleCreateEvent = async (e) => {
     e.preventDefault();
     if (!formData.name) return alert('カリエンテ名を入力してください');
 
     try {
+      const selectedInstructors = eligibleInstructors
+        .filter((inst) => formData.instructorIds.includes(inst.id))
+        .map((inst) => ({
+          id: inst.id,
+          lid: inst.lid || '',
+          name: inst.name || '',
+          role: inst.role || '',
+          email: inst.email || ''
+        }));
+
       await addDoc(collection(db, 'events'), {
         ...formData,
+        assignedInstructors: selectedInstructors,
         teamCount: 0,
         createdAt: serverTimestamp()
       });
 
       setIsModalOpen(false);
-      setFormData({
-        name: '', prefecture: '東京都', location: '', isPublic: true,
-        eventDate: '', startTime: '', endTime: '',
-        registerStart: '', registerEnd: '',
-        minMembers: 1, maxMembers: 9
-      });
+      setFormData(INITIAL_FORM);
 
-      fetchEvents();
+      fetchEventsAndInstructors();
       alert('Firestoreに保存されました！');
     } catch (error) {
       console.error('保存エラー:', error);
@@ -127,13 +154,16 @@ const EventsPage = () => {
     setMemberKeyword('');
   };
 
-  // 本日の日付（YYYY-MM-DD）
-  const todayStr = new Date().toISOString().split('T')[0];
+  const formatInstructorsLabel = (event) => {
+    const list = Array.isArray(event.assignedInstructors) ? event.assignedInstructors : [];
+    if (list.length === 0) return '-';
+    return list.map((inst) => `${inst.name}${inst.role ? ` (${inst.role})` : ''}`).join('、 ');
+  };
 
+  const todayStr = new Date().toISOString().split('T')[0];
   const normalizedLeaderKw = leaderKeyword.trim().toLowerCase();
   const normalizedMemberKw = memberKeyword.trim().toLowerCase();
 
-  // 絞り込み処理の適用（開催年・都道府県・代表者・メンバー）
   const filteredEvents = events.filter((event) => {
     const eventYear = event.eventDate ? event.eventDate.split('-')[0] : '';
     const matchYear = filterYear === 'all' || eventYear === filterYear;
@@ -142,7 +172,6 @@ const EventsPage = () => {
 
     const eventTeams = teamsByEvent[event.id] || [];
 
-    // 代表者（またはチーム名）検索
     const matchLeader =
       !normalizedLeaderKw ||
       eventTeams.some((team) => {
@@ -156,7 +185,6 @@ const EventsPage = () => {
         );
       });
 
-    // メンバー検索（名前・フリガナ・会員No）
     const matchMember =
       !normalizedMemberKw ||
       eventTeams.some((team) =>
@@ -175,7 +203,6 @@ const EventsPage = () => {
     return matchLeader && matchMember;
   });
 
-  // 検索キーワード指定時にヒットしたチーム・メンバーのサマリーを取得
   const getMatchedSummary = (eventId) => {
     if (!normalizedLeaderKw && !normalizedMemberKw) return null;
     const eventTeams = teamsByEvent[eventId] || [];
@@ -217,11 +244,9 @@ const EventsPage = () => {
     return matchedInfo;
   };
 
-  // 本日以降開催分 と 過去開催分 に振り分け
   const upcomingEvents = filteredEvents.filter((event) => !event.eventDate || event.eventDate >= todayStr);
   const pastEvents = filteredEvents.filter((event) => event.eventDate && event.eventDate < todayStr);
 
-  // フィルター用：登録されているイベントから存在する年を抽出
   const availableYears = Array.from(
     new Set(events.map((e) => (e.eventDate ? e.eventDate.split('-')[0] : '')).filter(Boolean))
   )
@@ -303,6 +328,7 @@ const EventsPage = () => {
               <th style={styles.th}>カリエンテ名</th>
               <th style={styles.th}>都道府県</th>
               <th style={styles.th}>会場</th>
+              <th style={styles.th}>担当講師</th>
               <th style={styles.th}>公開設定</th>
               <th style={styles.th}>チーム数</th>
               <th style={styles.th}>開催日</th>
@@ -314,10 +340,10 @@ const EventsPage = () => {
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan="10" style={styles.emptyTd}>読み込み中...</td></tr>
+              <tr><td colSpan="11" style={styles.emptyTd}>読み込み中...</td></tr>
             ) : upcomingEvents.length === 0 ? (
               <tr>
-                <td colSpan="10" style={styles.emptyTd}>
+                <td colSpan="11" style={styles.emptyTd}>
                   条件に該当する本日以降のカリエンテはありません。
                 </td>
               </tr>
@@ -337,6 +363,7 @@ const EventsPage = () => {
                     </td>
                     <td style={styles.td}>{event.prefecture || '-'}</td>
                     <td style={styles.td}>{event.location || '-'}</td>
+                    <td style={styles.td}>{formatInstructorsLabel(event)}</td>
                     <td style={styles.td}>{event.isPublic ? '✔' : '-'}</td>
                     <td style={styles.td}>{teamsByEvent[event.id] ? actualCount : (event.teamCount || 0)}</td>
                     <td style={styles.td}>{event.eventDate || '-'}</td>
@@ -359,7 +386,7 @@ const EventsPage = () => {
         </button>
       </div>
 
-      {/* --- 過去開催分のテーブル（新規作成ボタンの下） --- */}
+      {/* --- 過去開催分のテーブル --- */}
       <div style={{ marginTop: '40px' }}>
         <h2 style={styles.sectionSubTitle}>過去開催分のカリエンテ一覧</h2>
         <div style={styles.tableWrapper}>
@@ -369,6 +396,7 @@ const EventsPage = () => {
                 <th style={{ ...styles.th, backgroundColor: '#cbd5e1' }}>カリエンテ名</th>
                 <th style={{ ...styles.th, backgroundColor: '#cbd5e1' }}>都道府県</th>
                 <th style={{ ...styles.th, backgroundColor: '#cbd5e1' }}>会場</th>
+                <th style={{ ...styles.th, backgroundColor: '#cbd5e1' }}>担当講師</th>
                 <th style={{ ...styles.th, backgroundColor: '#cbd5e1' }}>公開設定</th>
                 <th style={{ ...styles.th, backgroundColor: '#cbd5e1' }}>チーム数</th>
                 <th style={{ ...styles.th, backgroundColor: '#cbd5e1' }}>開催日</th>
@@ -380,10 +408,10 @@ const EventsPage = () => {
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan="10" style={styles.emptyTd}>読み込み中...</td></tr>
+                <tr><td colSpan="11" style={styles.emptyTd}>読み込み中...</td></tr>
               ) : pastEvents.length === 0 ? (
                 <tr>
-                  <td colSpan="10" style={styles.emptyTd}>
+                  <td colSpan="11" style={styles.emptyTd}>
                     過去開催分のカリエンテはありません。
                   </td>
                 </tr>
@@ -403,6 +431,7 @@ const EventsPage = () => {
                       </td>
                       <td style={styles.td}>{event.prefecture || '-'}</td>
                       <td style={styles.td}>{event.location || '-'}</td>
+                      <td style={styles.td}>{formatInstructorsLabel(event)}</td>
                       <td style={styles.td}>{event.isPublic ? '✔' : '-'}</td>
                       <td style={styles.td}>{teamsByEvent[event.id] ? actualCount : (event.teamCount || 0)}</td>
                       <td style={styles.td}>{event.eventDate || '-'}</td>
@@ -445,6 +474,34 @@ const EventsPage = () => {
                 </label>
               </div>
 
+              <div style={styles.label}>
+                <span>担当講師（ZES / JAMMER・複数選択可）:</span>
+                <div style={styles.instructorListBox}>
+                  {eligibleInstructors.length === 0 ? (
+                    <div style={{ color: '#94a3b8', fontSize: '0.85rem' }}>
+                      対象（ZES / JAMMER）の代表者が登録されていません。
+                    </div>
+                  ) : (
+                    eligibleInstructors.map((inst) => {
+                      const checked = formData.instructorIds.includes(inst.id);
+                      return (
+                        <label key={inst.id} style={styles.instructorCheckboxLabel}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => handleToggleInstructor(inst.id)}
+                          />
+                          <span>
+                            {inst.name}（{inst.role}）
+                            {inst.activityName ? ` - ${inst.activityName}` : ''}
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
               <label style={{ ...styles.label, flexDirection: 'row', alignItems: 'center' }}>
                 <input type="checkbox" name="isPublic" checked={formData.isPublic} onChange={handleChange} />
                 表ページに公開する
@@ -458,15 +515,18 @@ const EventsPage = () => {
                 <label style={styles.label}>登録開始日: <input type="date" name="registerStart" value={formData.registerStart} onChange={handleChange} style={styles.input} /></label>
                 <label style={styles.label}>登録終了日: <input type="date" name="registerEnd" value={formData.registerEnd} onChange={handleChange} style={styles.input} /></label>
               </div>
-              <div style={styles.rowInputs}>
-                <label style={styles.label}>
-                  メンバー下限数:
-                  <input type="number" name="minMembers" value={formData.minMembers} onChange={handleChange} min="1" style={styles.input} />
-                </label>
-                <label style={styles.label}>
-                  メンバー上限数:
-                  <input type="number" name="maxMembers" value={formData.maxMembers} onChange={handleChange} min="1" style={styles.input} />
-                </label>
+              <div>
+                <div style={styles.rowInputs}>
+                  <label style={styles.label}>
+                    メンバー下限数:
+                    <input type="number" name="minMembers" value={formData.minMembers} onChange={handleChange} min="1" style={styles.input} />
+                  </label>
+                  <label style={styles.label}>
+                    メンバー上限数:
+                    <input type="number" name="maxMembers" value={formData.maxMembers} onChange={handleChange} min="1" style={styles.input} />
+                  </label>
+                </div>
+                <div style={styles.memberNoteText}>※代表者は除く</div>
               </div>
               <div style={styles.modalActions}>
                 <button type="button" onClick={() => setIsModalOpen(false)} style={styles.cancelBtn}>キャンセル</button>
@@ -502,12 +562,15 @@ const styles = {
   clickableRow: { cursor: 'pointer', transition: 'background-color 0.15s ease' },
   actionArea: { display: 'flex', justifyContent: 'center', margin: '30px 0' },
   createBtn: { backgroundColor: '#f6b179', color: '#1e293b', border: 'none', padding: '12px 36px', borderRadius: '24px', fontSize: '1rem', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' },
-  modalOverlay: { position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 },
-  modalContent: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '520px', maxWidth: '90%' },
+  modalOverlay: { position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000, padding: '16px', boxSizing: 'border-box' },
+  modalContent: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '540px', maxWidth: '95%', maxHeight: '90vh', overflowY: 'auto', boxSizing: 'border-box' },
   form: { display: 'flex', flexDirection: 'column', gap: '15px', marginTop: '15px' },
   label: { display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '0.9rem', color: '#334155' },
   input: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' },
-  rowInputs: { display: 'flex', gap: '10px' },
+  instructorListBox: { border: '1px solid #cbd5e1', borderRadius: '6px', padding: '10px 12px', maxHeight: '150px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px', backgroundColor: '#f8fafc' },
+  instructorCheckboxLabel: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', color: '#1e293b', cursor: 'pointer' },
+  rowInputs: { display: 'flex', gap: '10px', flexWrap: 'wrap' },
+  memberNoteText: { fontSize: '0.8rem', color: '#64748b', marginTop: '4px' },
   modalActions: { display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '20px' },
   cancelBtn: { padding: '8px 16px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' },
   submitBtn: { padding: '8px 16px', borderRadius: '6px', border: 'none', background: '#2563eb', color: '#fff', cursor: 'pointer', fontWeight: 'bold' }

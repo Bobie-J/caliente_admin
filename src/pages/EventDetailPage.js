@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import emailjs from '@emailjs/browser';
 import { db, storage } from '../config/firebase';
 import {
   doc,
@@ -13,6 +14,17 @@ import {
   serverTimestamp
 } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+
+// 複数のメールフォーマット用テンプレートID管理（Create React App 環境変数）
+const EMAILJS_TEMPLATE_IDS = {
+  performanceOrder:
+    process.env.REACT_APP_EMAILJS_TEMPLATE_ID_PERFORMANCE_ORDER ||
+    process.env.REACT_APP_EMAILJS_TEMPLATE_ID ||
+    ''
+  // 今後フォーマットを増やす場合はここに追記例:
+  // entryConfirmed: process.env.REACT_APP_EMAILJS_TEMPLATE_ID_ENTRY_CONFIRMED || '',
+  // reminder: process.env.REACT_APP_EMAILJS_TEMPLATE_ID_REMINDER || ''
+};
 
 const PREFECTURES = [
   '北海道', '青森県', '岩手県', '宮城県', '秋田県', '山形県', '福島県',
@@ -125,13 +137,28 @@ const findSimilarSongs = (inputTitle, allSongs, limit = 3) => {
     .map((item) => item.song);
 };
 
+// チームドキュメントから発表順の正の整数を取得
+const getTeamOrderNumber = (team) => {
+  const raw =
+    team.order ??
+    team.performanceOrder ??
+    team.orderNumber ??
+    team.presentationOrder ??
+    null;
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? num : null;
+};
+
 const EventDetailPage = () => {
   const { eventId } = useParams();
   const navigate = useNavigate();
 
   const [eventData, setEventData] = useState(null);
   const [teams, setTeams] = useState([]);
+  const [selectedTeamIds, setSelectedTeamIds] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [notifyingOrder, setNotifyingOrder] = useState(false);
 
   // エントリー一覧の検索キーワード
   const [teamSearchKeyword, setTeamSearchKeyword] = useState('');
@@ -141,7 +168,7 @@ const EventDetailPage = () => {
   const [editFormData, setEditFormData] = useState({
     name: '', prefecture: '東京都', location: '', isPublic: true,
     eventDate: '', startTime: '', endTime: '', registerStart: '', registerEnd: '',
-    minMembers: 1, maxMembers: 9
+    minMembers: 1, maxMembers: 9, instructorIds: []
   });
 
   // 管理者によるチーム追加モーダル関連
@@ -179,6 +206,9 @@ const EventDetailPage = () => {
   ]);
   const [savingEditTeam, setSavingEditTeam] = useState(false);
 
+  // 発表順まとめページの公開共有URL
+  const summaryPageUrl = `${window.location.origin}/events/${eventId}/order-summary`;
+
   const fetchEventAndTeams = async () => {
     try {
       setLoading(true);
@@ -197,6 +227,11 @@ const EventDetailPage = () => {
         ...d.data()
       }));
       setTeams(teamList);
+      setSelectedTeamIds((prev) => {
+        if (prev.length === 0) return teamList.map((t) => t.id);
+        const validIds = new Set(teamList.map((t) => t.id));
+        return prev.filter((id) => validIds.has(id));
+      });
 
       const instSnap = await getDocs(collection(db, 'instructors'));
       setInstructors(instSnap.docs.map(d => ({ id: d.id, ...d.data() })));
@@ -230,6 +265,205 @@ const EventDetailPage = () => {
     };
     fetchTemplates();
   }, [selectedLid]);
+
+  // 担当講師の対象候補（role が ZES または JAMMER）
+  const eligibleInstructors = instructors.filter((inst) =>
+    ['ZES', 'JAMMER'].includes(inst.role)
+  );
+
+  // 発表順が確定しているかどうかの判定
+  const orderedTeams = teams
+    .map((t) => ({ ...t, _orderNum: getTeamOrderNumber(t) }))
+    .filter((t) => t._orderNum !== null)
+    .sort((a, b) => a._orderNum - b._orderNum);
+
+  const isOrderDecided =
+    teams.length > 0 &&
+    orderedTeams.length > 0 &&
+    (eventData?.orderConfirmed === true ||
+      eventData?.isOrderConfirmed === true ||
+      orderedTeams.length === teams.length);
+
+  // 担当講師情報の解決
+  const resolvedInstructors =
+    Array.isArray(eventData?.assignedInstructors) && eventData.assignedInstructors.length > 0
+      ? eventData.assignedInstructors.map((inst) => {
+          const matched = instructors.find(
+            (i) => i.id === inst.id || (inst.lid && i.lid === inst.lid)
+          );
+          return { ...matched, ...inst, email: inst.email || matched?.email || '' };
+        })
+      : instructors.filter((inst) => (eventData?.instructorIds || []).includes(inst.id));
+
+  // エントリー一覧の絞り込み（チーム名・代表者・メンバー・希望曲）
+  const normalizedTeamSearchKw = teamSearchKeyword.trim().toLowerCase();
+  const displayedTeams = teams.filter((team) => {
+    if (!normalizedTeamSearchKw) return true;
+    const tName = (team.teamName || team.name || '').toLowerCase();
+    const tKana = (team.kana || '').toLowerCase();
+    const leaderName = (team.leaderName || '').toLowerCase();
+    const leaderLid = (team.leaderLid || '').toLowerCase();
+    const songsText = `${team.requestedSong1 || ''} ${team.requestedSong2 || ''} ${team.requestedSong3 || ''}`.toLowerCase();
+    const matchMember = (team.members || []).some(
+      (m) =>
+        (m.name || '').toLowerCase().includes(normalizedTeamSearchKw) ||
+        (m.kana || '').toLowerCase().includes(normalizedTeamSearchKw) ||
+        (m.memberNo || '').toLowerCase().includes(normalizedTeamSearchKw)
+    );
+
+    return (
+      tName.includes(normalizedTeamSearchKw) ||
+      tKana.includes(normalizedTeamSearchKw) ||
+      leaderName.includes(normalizedTeamSearchKw) ||
+      leaderLid.includes(normalizedTeamSearchKw) ||
+      songsText.includes(normalizedTeamSearchKw) ||
+      matchMember
+    );
+  });
+
+  // チームチェック操作
+  const handleToggleTeamCheck = (teamId) => {
+    setSelectedTeamIds((prev) =>
+      prev.includes(teamId) ? prev.filter((id) => id !== teamId) : [...prev, teamId]
+    );
+  };
+
+  const targetListForBulk = displayedTeams.length > 0 ? displayedTeams : teams;
+  const allTargetChecked =
+    targetListForBulk.length > 0 &&
+    targetListForBulk.every((t) => selectedTeamIds.includes(t.id));
+
+  const handleToggleSelectAllTeams = () => {
+    const ids = targetListForBulk.map((t) => t.id);
+    if (allTargetChecked) {
+      setSelectedTeamIds((prev) => prev.filter((id) => !ids.includes(id)));
+    } else {
+      setSelectedTeamIds((prev) => Array.from(new Set([...prev, ...ids])));
+    }
+  };
+
+  // 発表順まとめページを別タブで開く
+  const handleOpenSummaryPage = () => {
+    if (!isOrderDecided) return;
+    window.open(summaryPageUrl, '_blank', 'noopener,noreferrer');
+  };
+
+  // 発表順まとめページの共有URLをコピー
+  const handleCopySummaryUrl = async () => {
+    if (!isOrderDecided) return;
+    try {
+      await navigator.clipboard.writeText(summaryPageUrl);
+      alert('発表順まとめページのURLをコピーしました！\n代表者やメンバーへの共有にご利用ください。');
+    } catch (err) {
+      console.error('URLコピーエラー:', err);
+      alert(`以下のURLをコピーしてください：\n${summaryPageUrl}`);
+    }
+  };
+
+  // EmailJS でチェックしたチームの代表者のみへ発表順を通知
+  const handleNotifyPerformanceOrder = async (templateKey = 'performanceOrder') => {
+    if (!isOrderDecided || notifyingOrder) return;
+
+    const checkedTeams = teams.filter((t) => selectedTeamIds.includes(t.id));
+    if (checkedTeams.length === 0) {
+      return alert('メールを送信するチームにチェックを入れてください。');
+    }
+
+    const serviceId = process.env.REACT_APP_EMAILJS_SERVICE_ID || '';
+    const templateId = EMAILJS_TEMPLATE_IDS[templateKey] || '';
+    const publicKey = process.env.REACT_APP_EMAILJS_PUBLIC_KEY || '';
+
+    if (!serviceId || !templateId || !publicKey) {
+      return alert(
+        'EmailJSの環境変数（REACT_APP_EMAILJS_SERVICE_ID / REACT_APP_EMAILJS_TEMPLATE_ID_PERFORMANCE_ORDER / REACT_APP_EMAILJS_PUBLIC_KEY）を確認してください。'
+      );
+    }
+
+    // チェックされたチームの代表者のみから宛先を構築（重複排除）
+    const recipientMap = new Map();
+
+    checkedTeams.forEach((t) => {
+      let email = (t.leaderEmail || t.email || '').trim();
+      let name = (t.leaderName || '').trim();
+
+      if (t.leaderLid) {
+        const found = instructors.find((i) => (i.lid || i.id) === t.leaderLid);
+        if (!email && found?.email) email = found.email.trim();
+        if (!name && found?.name) name = found.name.trim();
+      }
+
+      if (email && !recipientMap.has(email)) {
+        recipientMap.set(email, { email, name: name || '代表者' });
+      }
+    });
+
+    const recipients = Array.from(recipientMap.values());
+
+    if (recipients.length === 0) {
+      return alert('チェックしたチームの代表者メールアドレスが見つかりませんでした。');
+    }
+
+    const orderListText = orderedTeams
+      .map((t) => {
+        const tName = t.teamName || t.name || '無題チーム';
+        const venuePart = [t.venue, t.section].filter(Boolean).join(' / ');
+        return `第${t._orderNum}番: ${tName}（代表: ${t.leaderName || '-'}${venuePart ? ` / ${venuePart}` : ''}）`;
+      })
+      .join('\n');
+
+    const instructorListText =
+      resolvedInstructors
+        .map((inst) => `${inst.name}${inst.role ? ` (${inst.role})` : ''}`)
+        .join('、 ') || '未設定';
+
+    const checkedTeamNames = checkedTeams
+      .map((t) => t.teamName || t.name || '無題チーム')
+      .join('、 ');
+
+    if (
+      !window.confirm(
+        `選択中（${checkedTeams.length}チーム: ${checkedTeamNames}）の代表者へ発表順通知メールを送信しますか？\n\n送信先（${recipients.length}件）:\n` +
+          recipients.map((r) => `${r.name} <${r.email}>`).join('\n')
+      )
+    ) {
+      return;
+    }
+
+    try {
+      setNotifyingOrder(true);
+
+      for (const recipient of recipients) {
+        await emailjs.send(
+          serviceId,
+          templateId,
+          {
+            to_email: recipient.email,
+            recipient_name: recipient.name,
+            event_name: eventData.name || '',
+            event_date: eventData.eventDate || '',
+            event_time: `${eventData.startTime || ''} ～ ${eventData.endTime || ''}`,
+            event_location: `${eventData.prefecture || ''} ${eventData.location || ''}`.trim(),
+            instructors: instructorListText,
+            performance_order_list: orderListText,
+            verify_url: summaryPageUrl
+          },
+          publicKey
+        );
+      }
+
+      await updateDoc(doc(db, 'events', eventId), {
+        orderNotifiedAt: serverTimestamp()
+      });
+
+      alert(`選択した${checkedTeams.length}チームの代表者（計${recipients.length}件）へ発表順メールを送信しました！`);
+      fetchEventAndTeams();
+    } catch (error) {
+      console.error('発表順メール送信エラー:', error);
+      alert('メール送信に失敗しました。EmailJSの設定やコンソールログをご確認ください。');
+    } finally {
+      setNotifyingOrder(false);
+    }
+  };
 
   const handleSelectTemplate = (e) => {
     const tId = e.target.value;
@@ -521,6 +755,19 @@ const EventDetailPage = () => {
 
   const handleOpenEditModal = () => {
     if (eventData) {
+      const existingIds =
+        Array.isArray(eventData.instructorIds) && eventData.instructorIds.length > 0
+          ? eventData.instructorIds
+          : Array.isArray(eventData.assignedInstructors)
+          ? eventData.assignedInstructors
+              .map((inst) => {
+                if (inst.id) return inst.id;
+                const matched = eligibleInstructors.find((i) => inst.lid && i.lid === inst.lid);
+                return matched ? matched.id : null;
+              })
+              .filter(Boolean)
+          : [];
+
       setEditFormData({
         name: eventData.name || '',
         prefecture: eventData.prefecture || '東京都',
@@ -532,7 +779,8 @@ const EventDetailPage = () => {
         registerStart: eventData.registerStart || '',
         registerEnd: eventData.registerEnd || '',
         minMembers: eventData.minMembers ?? 1,
-        maxMembers: eventData.maxMembers ?? 9
+        maxMembers: eventData.maxMembers ?? 9,
+        instructorIds: existingIds
       });
       setIsEditModalOpen(true);
     }
@@ -540,9 +788,21 @@ const EventDetailPage = () => {
 
   const handleEditChange = (e) => {
     const { name, value, type, checked } = e.target;
-    setEditFormData({
-      ...editFormData,
+    setEditFormData((prev) => ({
+      ...prev,
       [name]: type === 'checkbox' ? checked : value
+    }));
+  };
+
+  const handleToggleEditInstructor = (instructorId) => {
+    setEditFormData((prev) => {
+      const exists = prev.instructorIds.includes(instructorId);
+      return {
+        ...prev,
+        instructorIds: exists
+          ? prev.instructorIds.filter((id) => id !== instructorId)
+          : [...prev.instructorIds, instructorId]
+      };
     });
   };
 
@@ -551,8 +811,21 @@ const EventDetailPage = () => {
     if (!editFormData.name) return alert('カリエンテ名を入力してください');
 
     try {
+      const selectedInstructors = eligibleInstructors
+        .filter((inst) => editFormData.instructorIds.includes(inst.id))
+        .map((inst) => ({
+          id: inst.id,
+          lid: inst.lid || '',
+          name: inst.name || '',
+          role: inst.role || '',
+          email: inst.email || ''
+        }));
+
       const eventDocRef = doc(db, 'events', eventId);
-      await updateDoc(eventDocRef, editFormData);
+      await updateDoc(eventDocRef, {
+        ...editFormData,
+        assignedInstructors: selectedInstructors
+      });
       setIsEditModalOpen(false);
       fetchEventAndTeams();
       alert('開催内容を更新しました！');
@@ -639,6 +912,7 @@ const EventDetailPage = () => {
         kana: teamKana.trim(),
         leaderLid: selectedLid,
         leaderName: leaderObj?.name || '',
+        leaderEmail: leaderObj?.email || '',
         members: formattedMembers,
         memberCount: formattedMembers.length,
         hasUnder18,
@@ -654,7 +928,9 @@ const EventDetailPage = () => {
         timestamp: serverTimestamp()
       };
 
-      await addDoc(collection(db, 'events', eventId, 'teams'), teamPayload);
+      const addedDocRef = await addDoc(collection(db, 'events', eventId, 'teams'), teamPayload);
+      setSelectedTeamIds((prev) => [...prev, addedDocRef.id]);
+
       await updateDoc(doc(db, 'events', eventId), {
         teamCount: increment(1)
       });
@@ -689,6 +965,7 @@ const EventDetailPage = () => {
 
     try {
       await deleteDoc(doc(db, 'events', eventId, 'teams', teamId));
+      setSelectedTeamIds((prev) => prev.filter((id) => id !== teamId));
       await updateDoc(doc(db, 'events', eventId), {
         teamCount: increment(-1)
       });
@@ -722,32 +999,6 @@ const EventDetailPage = () => {
     );
   };
 
-  // エントリー一覧の絞り込み（チーム名・代表者・メンバー・希望曲）
-  const normalizedTeamSearchKw = teamSearchKeyword.trim().toLowerCase();
-  const displayedTeams = teams.filter((team) => {
-    if (!normalizedTeamSearchKw) return true;
-    const tName = (team.teamName || team.name || '').toLowerCase();
-    const tKana = (team.kana || '').toLowerCase();
-    const leaderName = (team.leaderName || '').toLowerCase();
-    const leaderLid = (team.leaderLid || '').toLowerCase();
-    const songsText = `${team.requestedSong1 || ''} ${team.requestedSong2 || ''} ${team.requestedSong3 || ''}`.toLowerCase();
-    const matchMember = (team.members || []).some(
-      (m) =>
-        (m.name || '').toLowerCase().includes(normalizedTeamSearchKw) ||
-        (m.kana || '').toLowerCase().includes(normalizedTeamSearchKw) ||
-        (m.memberNo || '').toLowerCase().includes(normalizedTeamSearchKw)
-    );
-
-    return (
-      tName.includes(normalizedTeamSearchKw) ||
-      tKana.includes(normalizedTeamSearchKw) ||
-      leaderName.includes(normalizedTeamSearchKw) ||
-      leaderLid.includes(normalizedTeamSearchKw) ||
-      songsText.includes(normalizedTeamSearchKw) ||
-      matchMember
-    );
-  });
-
   if (loading) {
     return <div style={{ padding: '30px', textAlign: 'center', color: '#64748b' }}>データを読み込んでいます...</div>;
   }
@@ -769,6 +1020,11 @@ const EventDetailPage = () => {
           <div style={styles.locationText}>
             @{eventData.prefecture || ''} {eventData.location || '会場未設定'}
           </div>
+          {resolvedInstructors.length > 0 && (
+            <div style={styles.instructorSubText}>
+              担当講師: {resolvedInstructors.map((i) => `${i.name}${i.role ? ` (${i.role})` : ''}`).join('、 ')}
+            </div>
+          )}
         </div>
 
         <div style={styles.metaBlock}>
@@ -793,12 +1049,16 @@ const EventDetailPage = () => {
         <div style={styles.cardHeaderRow}>
           <div style={styles.entryCountHeader}>
             <strong>現在のエントリー数:</strong> {displayedTeams.length} チーム（全 {teams.length} チーム中）
+            <span style={styles.selectedCountPill}>
+              メール送信対象: {selectedTeamIds.length} / {teams.length} チーム
+            </span>
             <span style={{ fontSize: '0.82rem', color: '#64748b', marginLeft: '10px' }}>
-              （行をクリックでメンバー・プロフィール・希望楽曲を編集）
+              （行クリックで編集 / 左のチェックで送信対象を選択）
             </span>
           </div>
 
           <div style={styles.headerActionsRight}>
+
             <div style={styles.searchBoxInline}>
               <input
                 type="text"
@@ -819,16 +1079,72 @@ const EventDetailPage = () => {
             </div>
 
             <button
+              type="button"
               onClick={handleOpenAddTeamModal}
               style={styles.addTeamBtn}
             >
               + チームを追加
             </button>
             <button
+              type="button"
               onClick={() => navigate(`/events/${eventId}/order`)}
               style={styles.orderSettingBtn}
             >
               会場・部・発表順を決める
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenSummaryPage}
+              disabled={!isOrderDecided}
+              title={
+                isOrderDecided
+                  ? '代表者・メンバー共有用の発表順まとめページを開きます'
+                  : '発表順が確定すると開けます'
+              }
+              style={{
+                ...styles.summaryPageBtn,
+                ...(isOrderDecided ? {} : styles.notifyOrderBtnDisabled)
+              }}
+            >
+              発表順まとめ表
+            </button>
+            <button
+              type="button"
+              onClick={handleCopySummaryUrl}
+              disabled={!isOrderDecided}
+              title={
+                isOrderDecided
+                  ? '発表順まとめページのURLをコピーします'
+                  : '発表順が確定するとコピーできます'
+              }
+              style={{
+                ...styles.copyUrlBtn,
+                ...(isOrderDecided ? {} : styles.notifyOrderBtnDisabled)
+              }}
+            >
+              共有URLコピー
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNotifyPerformanceOrder('performanceOrder')}
+              disabled={!isOrderDecided || notifyingOrder || selectedTeamIds.length === 0}
+              title={
+                !isOrderDecided
+                  ? '発表順が確定すると有効になります'
+                  : selectedTeamIds.length === 0
+                  ? '送信するチームにチェックを入れてください'
+                  : `チェックした${selectedTeamIds.length}チームの代表者へメール送信します`
+              }
+              style={{
+                ...styles.notifyOrderBtn,
+                ...(isOrderDecided && !notifyingOrder && selectedTeamIds.length > 0
+                  ? {}
+                  : styles.notifyOrderBtnDisabled)
+              }}
+            >
+              {notifyingOrder
+                ? '送信中...'
+                : `発表順を通知（${selectedTeamIds.length}件）`}
             </button>
           </div>
         </div>
@@ -837,7 +1153,16 @@ const EventDetailPage = () => {
           <table style={styles.table}>
             <thead>
               <tr>
-                <th style={{ ...styles.th, width: '18%' }}>チーム名</th>
+                <th style={{ ...styles.th, width: '4%', textAlign: 'center' }}>
+                  <input
+                    type="checkbox"
+                    checked={allTargetChecked}
+                    onChange={handleToggleSelectAllTeams}
+                    title="全チーム一括チェック"
+                    style={styles.checkboxInput}
+                  />
+                </th>
+                <th style={{ ...styles.th, width: '17%' }}>チーム名</th>
                 <th style={{ ...styles.th, width: '14%' }}>代表者名</th>
                 <th style={{ ...styles.th, width: '7%' }}>人数</th>
                 <th style={{ ...styles.th, width: '16%' }}>希望曲 (1/2/3)</th>
@@ -851,7 +1176,7 @@ const EventDetailPage = () => {
             <tbody>
               {displayedTeams.length === 0 ? (
                 <tr>
-                  <td colSpan="9" style={styles.emptyTd}>
+                  <td colSpan="10" style={styles.emptyTd}>
                     {teams.length === 0
                       ? '現在登録されているエントリーチームはありません。'
                       : '検索条件に一致するエントリーチームはありません。'}
@@ -860,6 +1185,7 @@ const EventDetailPage = () => {
               ) : (
                 displayedTeams.map((team) => {
                   const displayTeamName = team.teamName || team.name || '-';
+                  const isChecked = selectedTeamIds.includes(team.id);
                   const matchedMembers =
                     normalizedTeamSearchKw
                       ? (team.members || []).filter(
@@ -874,8 +1200,23 @@ const EventDetailPage = () => {
                     <tr
                       key={team.id}
                       onClick={() => handleOpenEditTeamModal(team)}
-                      style={styles.clickableRow}
+                      style={{
+                        ...styles.clickableRow,
+                        ...(isChecked ? {} : styles.uncheckedRow)
+                      }}
                     >
+                      <td
+                        style={{ ...styles.tdCenter, width: '4%' }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => handleToggleTeamCheck(team.id)}
+                          aria-label={`${displayTeamName} をメール送信対象にする`}
+                          style={styles.checkboxInput}
+                        />
+                      </td>
                       <td style={{ ...styles.td, fontWeight: 'bold' }}>
                         <div>
                           {displayTeamName}
@@ -1612,6 +1953,34 @@ const EventDetailPage = () => {
                 </label>
               </div>
 
+              <div style={styles.label}>
+                <span>担当講師（ZES / JAMMER・複数選択可）:</span>
+                <div style={styles.instructorListBox}>
+                  {eligibleInstructors.length === 0 ? (
+                    <div style={{ color: '#94a3b8', fontSize: '0.85rem' }}>
+                      対象（ZES / JAMMER）の代表者が登録されていません。
+                    </div>
+                  ) : (
+                    eligibleInstructors.map((inst) => {
+                      const checked = (editFormData.instructorIds || []).includes(inst.id);
+                      return (
+                        <label key={inst.id} style={styles.instructorCheckboxLabel}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => handleToggleEditInstructor(inst.id)}
+                          />
+                          <span>
+                            {inst.name}（{inst.role}）
+                            {inst.activityName ? ` - ${inst.activityName}` : ''}
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
               <label style={{ ...styles.label, flexDirection: 'row', alignItems: 'center' }}>
                 <input type="checkbox" name="isPublic" checked={editFormData.isPublic} onChange={handleEditChange} />
                 表ページに公開する
@@ -1628,15 +1997,18 @@ const EventDetailPage = () => {
                 <label style={styles.label}>登録終了日: <input type="date" name="registerEnd" value={editFormData.registerEnd} onChange={handleEditChange} style={styles.input} /></label>
               </div>
 
-              <div style={styles.rowInputs}>
-                <label style={styles.label}>
-                  メンバー下限数:
-                  <input type="number" name="minMembers" value={editFormData.minMembers} onChange={handleEditChange} min="1" style={styles.input} />
-                </label>
-                <label style={styles.label}>
-                  メンバー上限数:
-                  <input type="number" name="maxMembers" value={editFormData.maxMembers} onChange={handleEditChange} min="1" style={styles.input} />
-                </label>
+              <div>
+                <div style={styles.rowInputs}>
+                  <label style={styles.label}>
+                    メンバー下限数:
+                    <input type="number" name="minMembers" value={editFormData.minMembers} onChange={handleEditChange} min="1" style={styles.input} />
+                  </label>
+                  <label style={styles.label}>
+                    メンバー上限数:
+                    <input type="number" name="maxMembers" value={editFormData.maxMembers} onChange={handleEditChange} min="1" style={styles.input} />
+                  </label>
+                </div>
+                <div style={styles.memberNoteText}>※代表者は除く</div>
               </div>
 
               <div style={styles.modalActions}>
@@ -1658,23 +2030,32 @@ const styles = {
   titleBlock: { display: 'flex', flexDirection: 'column' },
   eventTitle: { fontSize: '1.8rem', fontWeight: 'bold', color: '#0f172a', margin: 0 },
   locationText: { fontSize: '0.95rem', color: '#475569', marginTop: '2px' },
+  instructorSubText: { fontSize: '0.85rem', color: '#334155', marginTop: '4px', fontWeight: 'bold' },
   metaBlock: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.95rem' },
   metaLabel: { fontWeight: 'bold', color: '#0f172a' },
   metaValue: { color: '#334155' },
   editBtn: { marginLeft: 'auto', backgroundColor: '#f28b82', color: '#ffffff', border: 'none', padding: '10px 22px', borderRadius: '20px', fontSize: '0.95rem', fontWeight: 'bold', cursor: 'pointer' },
   card: { background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '24px', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' },
   cardHeaderRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' },
-  entryCountHeader: { fontSize: '1.05rem', color: '#1e293b' },
+  entryCountHeader: { fontSize: '1.05rem', color: '#1e293b', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' },
+  selectedCountPill: { display: 'inline-block', backgroundColor: '#dcfce7', color: '#166534', border: '1px solid #86efac', borderRadius: '999px', padding: '2px 10px', fontSize: '0.8rem', fontWeight: 'bold', marginLeft: '6px' },
   headerActionsRight: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
+  bulkCheckBtn: { backgroundColor: '#f1f5f9', color: '#1e293b', border: '1px solid #cbd5e1', padding: '8px 12px', borderRadius: '8px', fontSize: '0.84rem', fontWeight: 'bold', cursor: 'pointer' },
   searchBoxInline: { display: 'flex', alignItems: 'center', gap: '6px' },
   listSearchInput: { padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.88rem', minWidth: '240px', backgroundColor: '#fff' },
   clearSearchBtn: { padding: '8px 10px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#f1f5f9', color: '#475569', fontSize: '0.8rem', cursor: 'pointer' },
   addTeamBtn: { backgroundColor: '#10b981', color: '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '8px', fontSize: '0.9rem', fontWeight: 'bold', cursor: 'pointer' },
   orderSettingBtn: { backgroundColor: '#ffb74d', color: '#ffffff', border: 'none', padding: '8px 18px', borderRadius: '8px', fontSize: '0.9rem', fontWeight: 'bold', cursor: 'pointer' },
+  summaryPageBtn: { backgroundColor: '#0284c7', color: '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '8px', fontSize: '0.9rem', fontWeight: 'bold', cursor: 'pointer' },
+  copyUrlBtn: { backgroundColor: '#475569', color: '#ffffff', border: 'none', padding: '8px 14px', borderRadius: '8px', fontSize: '0.88rem', fontWeight: 'bold', cursor: 'pointer' },
+  notifyOrderBtn: { backgroundColor: '#16a34a', color: '#ffffff', border: 'none', padding: '8px 18px', borderRadius: '8px', fontSize: '0.9rem', fontWeight: 'bold', cursor: 'pointer' },
+  notifyOrderBtnDisabled: { backgroundColor: '#cbd5e1', color: '#64748b', cursor: 'not-allowed' },
   tableWrapper: { width: '100%', overflowX: 'auto' },
   table: { width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' },
   th: { backgroundColor: '#f6b179', color: '#1e293b', padding: '12px 14px', fontWeight: 'bold', whiteSpace: 'nowrap' },
+  checkboxInput: { width: '16px', height: '16px', cursor: 'pointer' },
   clickableRow: { borderBottom: '1px solid #f1f5f9', cursor: 'pointer', transition: 'background-color 0.15s ease' },
+  uncheckedRow: { backgroundColor: '#f8fafc', opacity: 0.78 },
   td: { padding: '14px', color: '#334155' },
   tdCenter: { padding: '14px', color: '#334155', textAlign: 'center', whiteSpace: 'nowrap' },
   emptyTd: { padding: '40px', textAlign: 'center', color: '#94a3b8' },
@@ -1682,13 +2063,16 @@ const styles = {
   under18Badge: { display: 'inline-block', backgroundColor: '#fef3c7', color: '#b45309', fontSize: '0.75rem', fontWeight: 'bold', padding: '2px 6px', borderRadius: '4px', marginLeft: '6px' },
   memberHitBadge: { marginTop: '4px', fontSize: '0.76rem', color: '#1e40af', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '4px', padding: '2px 6px', display: 'inline-block', fontWeight: 'normal' },
   modalOverlay: { position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 },
-  modalContent: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '520px', maxWidth: '90%', maxHeight: '90vh', overflowY: 'auto' },
+  modalContent: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '540px', maxWidth: '94%', maxHeight: '90vh', overflowY: 'auto' },
   modalContentLarge: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '740px', maxWidth: '94%', maxHeight: '90vh', overflowY: 'auto' },
   form: { display: 'flex', flexDirection: 'column', gap: '12px' },
   label: { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.88rem', fontWeight: 'bold', color: '#334155' },
   required: { color: '#ef4444' },
   input: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.9rem', fontWeight: 'normal' },
   textarea: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.9rem', fontFamily: 'sans-serif' },
+  instructorListBox: { border: '1px solid #cbd5e1', borderRadius: '6px', padding: '10px 12px', maxHeight: '150px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px', backgroundColor: '#f8fafc', fontWeight: 'normal' },
+  instructorCheckboxLabel: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', color: '#1e293b', cursor: 'pointer' },
+  memberNoteText: { fontSize: '0.8rem', color: '#64748b', marginTop: '4px', fontWeight: 'normal' },
   searchSelectBox: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', padding: '12px', borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '10px' },
   rowInputs: { display: 'flex', gap: '10px', flexWrap: 'wrap' },
   memberSectionHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' },
