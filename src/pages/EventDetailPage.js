@@ -207,7 +207,7 @@ const EventDetailPage = () => {
   const [savingEditTeam, setSavingEditTeam] = useState(false);
 
   // 発表順まとめページの公開共有URL
-  const summaryPageUrl = `${window.location.origin}/events/${eventId}/order-summary`;
+  const summaryPageUrl = `https://www.zumbafc.com/events/${eventId}/order-summary`;
 
   const fetchEventAndTeams = async () => {
     try {
