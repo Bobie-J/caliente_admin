@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import emailjs from '@emailjs/browser';
-import { db, storage } from '../config/firebase';
+import { db } from '../config/firebase';
 import {
   doc,
   getDoc,
@@ -13,7 +13,6 @@ import {
   increment,
   serverTimestamp
 } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 
 // 複数のメールフォーマット用テンプレートID管理（Create React App 環境変数）
 const EMAILJS_TEMPLATE_IDS = {
@@ -21,9 +20,6 @@ const EMAILJS_TEMPLATE_IDS = {
     process.env.REACT_APP_EMAILJS_TEMPLATE_ID_PERFORMANCE_ORDER ||
     process.env.REACT_APP_EMAILJS_TEMPLATE_ID ||
     ''
-  // 今後フォーマットを増やす場合はここに追記例:
-  // entryConfirmed: process.env.REACT_APP_EMAILJS_TEMPLATE_ID_ENTRY_CONFIRMED || '',
-  // reminder: process.env.REACT_APP_EMAILJS_TEMPLATE_ID_REMINDER || ''
 };
 
 const PREFECTURES = [
@@ -41,9 +37,8 @@ const createEmptyMember = () => ({
   kana: '',
   memberNo: '',
   isUnder18: false,
-  documentFile: null,
-  documentUrl: '',
-  documentName: ''
+  birthDate: '',
+  guardianName: ''
 });
 
 const createEmptySongSlot = (initialTitle = '', customDetail = null, allSongs = []) => {
@@ -159,6 +154,7 @@ const EventDetailPage = () => {
   const [selectedTeamIds, setSelectedTeamIds] = useState([]);
   const [loading, setLoading] = useState(true);
   const [notifyingOrder, setNotifyingOrder] = useState(false);
+  const [confirmingOrder, setConfirmingOrder] = useState(false);
 
   // エントリー一覧の検索キーワード
   const [teamSearchKeyword, setTeamSearchKeyword] = useState('');
@@ -234,11 +230,10 @@ const EventDetailPage = () => {
       });
 
       const instSnap = await getDocs(collection(db, 'instructors'));
-      setInstructors(instSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+      setInstructors(instSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
 
       const songSnap = await getDocs(collection(db, 'songs'));
-      setSongs(songSnap.docs.map(d => ({ id: d.id, ...d.data() })));
-
+      setSongs(songSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
     } catch (error) {
       console.error('データ取得エラー:', error);
     } finally {
@@ -258,7 +253,7 @@ const EventDetailPage = () => {
     const fetchTemplates = async () => {
       try {
         const tSnap = await getDocs(collection(db, 'instructors', selectedLid, 'teams'));
-        setInstructorTemplates(tSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+        setInstructorTemplates(tSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
       } catch (err) {
         console.error('テンプレート取得エラー:', err);
       }
@@ -271,18 +266,75 @@ const EventDetailPage = () => {
     ['ZES', 'JAMMER'].includes(inst.role)
   );
 
-  // 発表順が確定しているかどうかの判定
+  // 発表順が確定（管理者承認済み）しているかどうかの判定
   const orderedTeams = teams
     .map((t) => ({ ...t, _orderNum: getTeamOrderNumber(t) }))
     .filter((t) => t._orderNum !== null)
     .sort((a, b) => a._orderNum - b._orderNum);
 
-  const isOrderDecided =
-    teams.length > 0 &&
-    orderedTeams.length > 0 &&
-    (eventData?.orderConfirmed === true ||
-      eventData?.isOrderConfirmed === true ||
-      orderedTeams.length === teams.length);
+  const isOrderApproved = Boolean(
+    eventData?.orderConfirmed === true || eventData?.isOrderConfirmed === true
+  );
+  const isOrderDecided = isOrderApproved;
+
+  // 「代表者に発表順を連絡する準備ができた」承認処理（ZES/JAMMERの編集をロック）
+  const handleApproveOrderReady = async () => {
+    if (confirmingOrder || isOrderApproved) return;
+
+    if (
+      !window.confirm(
+        'ZES / JAMMERによる発表順・部・楽曲の編集を終了し、順番を確定させますか？\n承認後は担当講師画面での編集ができなくなります。'
+      )
+    ) {
+      return;
+    }
+
+    try {
+      setConfirmingOrder(true);
+      await updateDoc(doc(db, 'events', eventId), {
+        orderConfirmed: true,
+        isOrderConfirmed: true,
+        orderConfirmedAt: serverTimestamp()
+      });
+      await fetchEventAndTeams();
+      alert(
+        '発表順が確定しました！\n担当講師の編集はロックされました。'
+      );
+    } catch (err) {
+      console.error('発表順承認エラー:', err);
+      alert('承認処理に失敗しました。通信状況をご確認ください。');
+    } finally {
+      setConfirmingOrder(false);
+    }
+  };
+
+  // 承認を解除して再調整できるようにする処理（必要時の差し戻し用）
+  const handleUnlockOrderForAdjustment = async () => {
+    if (confirmingOrder || !isOrderApproved) return;
+
+    if (
+      !window.confirm(
+        '発表順の承認を解除して、ZES / JAMMERが再度調整・編集できるようにしますか？'
+      )
+    ) {
+      return;
+    }
+
+    try {
+      setConfirmingOrder(true);
+      await updateDoc(doc(db, 'events', eventId), {
+        orderConfirmed: false,
+        isOrderConfirmed: false
+      });
+      await fetchEventAndTeams();
+      alert('承認を解除しました。担当講師画面で再調整が可能になっています。');
+    } catch (err) {
+      console.error('承認解除エラー:', err);
+      alert('承認解除に失敗しました。');
+    } finally {
+      setConfirmingOrder(false);
+    }
+  };
 
   // 担当講師情報の解決
   const resolvedInstructors =
@@ -308,7 +360,8 @@ const EventDetailPage = () => {
       (m) =>
         (m.name || '').toLowerCase().includes(normalizedTeamSearchKw) ||
         (m.kana || '').toLowerCase().includes(normalizedTeamSearchKw) ||
-        (m.memberNo || '').toLowerCase().includes(normalizedTeamSearchKw)
+        (m.memberNo || '').toLowerCase().includes(normalizedTeamSearchKw) ||
+        (m.guardianName || '').toLowerCase().includes(normalizedTeamSearchKw)
     );
 
     return (
@@ -379,7 +432,6 @@ const EventDetailPage = () => {
       );
     }
 
-    // チェックされたチームの代表者のみから宛先を構築（重複排除）
     const recipientMap = new Map();
 
     checkedTeams.forEach((t) => {
@@ -475,11 +527,22 @@ const EventDetailPage = () => {
       setProfileText('');
       return;
     }
-    const targetT = instructorTemplates.find(t => t.id === tId);
+    const targetT = instructorTemplates.find((t) => t.id === tId);
     if (targetT) {
       setTeamName(targetT.teamName || targetT.name || '');
       setTeamKana(targetT.kana || '');
-      setMembers(targetT.members && targetT.members.length > 0 ? targetT.members : [createEmptyMember()]);
+      setMembers(
+        targetT.members && targetT.members.length > 0
+          ? targetT.members.map((m) => ({
+              name: m.name || '',
+              kana: m.kana || '',
+              memberNo: m.memberNo || '',
+              isUnder18: Boolean(m.isUnder18),
+              birthDate: m.birthDate || '',
+              guardianName: m.guardianName || ''
+            }))
+          : [createEmptyMember()]
+      );
       setProfileText(targetT.profileText || '');
     }
   };
@@ -488,9 +551,8 @@ const EventDetailPage = () => {
     const updated = [...members];
     updated[index] = { ...updated[index], [field]: value };
     if (field === 'isUnder18' && !value) {
-      updated[index].documentFile = null;
-      updated[index].documentUrl = '';
-      updated[index].documentName = '';
+      updated[index].birthDate = '';
+      updated[index].guardianName = '';
     }
     setMembers(updated);
   };
@@ -503,14 +565,6 @@ const EventDetailPage = () => {
   const handleRemoveMemberRow = (index) => {
     if (members.length <= 1) return alert('最低1名のメンバーが必要です。');
     setMembers(members.filter((_, idx) => idx !== index));
-  };
-
-  const uploadProofDocument = async (file, lid) => {
-    const safeName = `${Date.now()}_${file.name}`;
-    const storageRef = ref(storage, `under18_proofs/${lid}/${safeName}`);
-    const snapshot = await uploadBytes(storageRef, file);
-    const url = await getDownloadURL(snapshot.ref);
-    return { url, fileName: file.name };
   };
 
   // 楽曲スロット操作（追加フォーム用）
@@ -616,9 +670,8 @@ const EventDetailPage = () => {
               kana: m.kana || '',
               memberNo: m.memberNo || '',
               isUnder18: Boolean(m.isUnder18),
-              documentFile: null,
-              documentUrl: m.documentUrl || '',
-              documentName: m.documentName || ''
+              birthDate: m.birthDate || '',
+              guardianName: m.guardianName || ''
             }))
           : [createEmptyMember()]
     });
@@ -636,9 +689,8 @@ const EventDetailPage = () => {
       const updated = [...prev.members];
       updated[index] = { ...updated[index], [field]: value };
       if (field === 'isUnder18' && !value) {
-        updated[index].documentFile = null;
-        updated[index].documentUrl = '';
-        updated[index].documentName = '';
+        updated[index].birthDate = '';
+        updated[index].guardianName = '';
       }
       return { ...prev, members: updated };
     });
@@ -673,8 +725,11 @@ const EventDetailPage = () => {
     for (let i = 0; i < editingTeam.members.length; i++) {
       const m = editingTeam.members[i];
       if (!m.name.trim()) return alert(`${i + 1}人目のメンバー名を入力してください。`);
-      if (m.isUnder18 && !m.documentFile && !m.documentUrl) {
-        return alert(`${i + 1}人目（${m.name}）は18歳以下ですが、証明書類が未登録です。アップロードしてください。`);
+      if (m.isUnder18 && !(m.birthDate || '').trim()) {
+        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、生年月日を入力してください。`);
+      }
+      if (m.isUnder18 && !(m.guardianName || '').trim()) {
+        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、保護者名を入力してください。`);
       }
     }
 
@@ -692,26 +747,15 @@ const EventDetailPage = () => {
     try {
       setSavingEditTeam(true);
       const today = new Date().toISOString().split('T')[0];
-      const ownerLid = editingTeam.leaderLid || 'admin';
 
-      const formattedMembers = [];
-      for (const m of editingTeam.members) {
-        let docUrl = m.documentUrl || '';
-        let docName = m.documentName || '';
-        if (m.isUnder18 && m.documentFile) {
-          const uploaded = await uploadProofDocument(m.documentFile, ownerLid);
-          docUrl = uploaded.url;
-          docName = uploaded.fileName;
-        }
-        formattedMembers.push({
-          name: m.name.trim(),
-          kana: (m.kana || '').trim(),
-          memberNo: (m.memberNo || '').trim(),
-          isUnder18: Boolean(m.isUnder18),
-          documentUrl: docUrl,
-          documentName: docName
-        });
-      }
+      const formattedMembers = editingTeam.members.map((m) => ({
+        name: m.name.trim(),
+        kana: (m.kana || '').trim(),
+        memberNo: (m.memberNo || '').trim(),
+        isUnder18: Boolean(m.isUnder18),
+        birthDate: m.isUnder18 ? (m.birthDate || '').trim() : '',
+        guardianName: m.isUnder18 ? (m.guardianName || '').trim() : ''
+      }));
 
       const hasUnder18 = formattedMembers.some((m) => m.isUnder18);
       const customSongDetails = editSongSlots
@@ -858,6 +902,17 @@ const EventDetailPage = () => {
     if (!selectedLid) return alert('代表者を選択してください。');
     if (!teamName.trim()) return alert('チーム名を入力してください。');
 
+    for (let i = 0; i < members.length; i++) {
+      const m = members[i];
+      if (!m.name.trim()) return alert(`${i + 1}人目のメンバー名を入力してください。`);
+      if (m.isUnder18 && !(m.birthDate || '').trim()) {
+        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、生年月日を入力してください。`);
+      }
+      if (m.isUnder18 && !(m.guardianName || '').trim()) {
+        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、保護者名を入力してください。`);
+      }
+    }
+
     const s1 = getResolvedSongValue(songSlots[0]);
     const s2 = getResolvedSongValue(songSlots[1]);
     const s3 = getResolvedSongValue(songSlots[2]);
@@ -872,28 +927,18 @@ const EventDetailPage = () => {
     try {
       setSubmittingTeam(true);
       const today = new Date().toISOString().split('T')[0];
-      const leaderObj = instructors.find(i => (i.lid || i.id) === selectedLid);
+      const leaderObj = instructors.find((i) => (i.lid || i.id) === selectedLid);
 
-      const formattedMembers = [];
-      for (const m of members) {
-        let docUrl = m.documentUrl || '';
-        let docName = m.documentName || '';
-        if (m.isUnder18 && m.documentFile) {
-          const uploaded = await uploadProofDocument(m.documentFile, selectedLid);
-          docUrl = uploaded.url;
-          docName = uploaded.fileName;
-        }
-        formattedMembers.push({
-          name: m.name.trim(),
-          kana: (m.kana || '').trim(),
-          memberNo: (m.memberNo || '').trim(),
-          isUnder18: Boolean(m.isUnder18),
-          documentUrl: docUrl,
-          documentName: docName
-        });
-      }
+      const formattedMembers = members.map((m) => ({
+        name: m.name.trim(),
+        kana: (m.kana || '').trim(),
+        memberNo: (m.memberNo || '').trim(),
+        isUnder18: Boolean(m.isUnder18),
+        birthDate: m.isUnder18 ? (m.birthDate || '').trim() : '',
+        guardianName: m.isUnder18 ? (m.guardianName || '').trim() : ''
+      }));
 
-      const hasUnder18 = formattedMembers.some(m => m.isUnder18);
+      const hasUnder18 = formattedMembers.some((m) => m.isUnder18);
 
       const customSongDetails = songSlots
         .map((slot, index) => {
@@ -991,11 +1036,12 @@ const EventDetailPage = () => {
   const filterSongsByKeyword = (keyword) => {
     const kw = (keyword || '').trim().toLowerCase();
     if (!kw) return songs;
-    return songs.filter(s =>
-      (s.title || '').toLowerCase().includes(kw) ||
-      (s.discNo || '').toLowerCase().includes(kw) ||
-      (s.genre || '').toLowerCase().includes(kw) ||
-      (s.zinOrMm || '').toLowerCase().includes(kw)
+    return songs.filter(
+      (s) =>
+        (s.title || '').toLowerCase().includes(kw) ||
+        (s.discNo || '').toLowerCase().includes(kw) ||
+        (s.genre || '').toLowerCase().includes(kw) ||
+        (s.zinOrMm || '').toLowerCase().includes(kw)
     );
   };
 
@@ -1044,6 +1090,50 @@ const EventDetailPage = () => {
         </button>
       </div>
 
+      {/* --- 発表順承認ステータス＆承認ボタンバー --- */}
+      <div style={styles.approvalBanner}>
+        <div style={styles.approvalStatusGroup}>
+          <span
+            style={
+              isOrderApproved ? styles.statusApprovedPill : styles.statusDraftPill
+            }
+          >
+            {isOrderApproved
+              ? '✓ 代表者連絡準備完了（ZES/JAMMER編集ロック中）'
+              : '調整中（ZES/JAMMER編集可能）'}
+          </span>
+          <span style={styles.approvalHintText}>
+            {isOrderApproved
+              ? '担当講師の編集はロックされています。代表者へ発表順を通知できます。'
+              : 'ZES / JAMMERの調整が完了したら承認して編集をロックしてください。'}
+          </span>
+        </div>
+
+        <div style={styles.approvalBtnGroup}>
+          {!isOrderApproved ? (
+            <button
+              type="button"
+              onClick={handleApproveOrderReady}
+              disabled={confirmingOrder}
+              style={styles.approveOrderBtn}
+            >
+              {confirmingOrder
+                ? '承認処理中...'
+                : '✓ 発表順を確定する（編集ロック）'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleUnlockOrderForAdjustment}
+              disabled={confirmingOrder}
+              style={styles.unlockOrderBtn}
+            >
+              {confirmingOrder ? '処理中...' : '承認を解除して再調整'}
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* --- エントリー一覧カード --- */}
       <div style={styles.card}>
         <div style={styles.cardHeaderRow}>
@@ -1058,7 +1148,6 @@ const EventDetailPage = () => {
           </div>
 
           <div style={styles.headerActionsRight}>
-
             <div style={styles.searchBoxInline}>
               <input
                 type="text"
@@ -1099,7 +1188,7 @@ const EventDetailPage = () => {
               title={
                 isOrderDecided
                   ? '代表者・メンバー共有用の発表順まとめページを開きます'
-                  : '発表順が確定すると開けます'
+                  : '「代表者に発表順を連絡する準備ができた」の承認後に開けます'
               }
               style={{
                 ...styles.summaryPageBtn,
@@ -1115,7 +1204,7 @@ const EventDetailPage = () => {
               title={
                 isOrderDecided
                   ? '発表順まとめページのURLをコピーします'
-                  : '発表順が確定するとコピーできます'
+                  : '「代表者に発表順を連絡する準備ができた」の承認後にコピーできます'
               }
               style={{
                 ...styles.copyUrlBtn,
@@ -1130,7 +1219,7 @@ const EventDetailPage = () => {
               disabled={!isOrderDecided || notifyingOrder || selectedTeamIds.length === 0}
               title={
                 !isOrderDecided
-                  ? '発表順が確定すると有効になります'
+                  ? '「代表者に発表順を連絡する準備ができた」の承認後に有効になります'
                   : selectedTeamIds.length === 0
                   ? '送信するチームにチェックを入れてください'
                   : `チェックした${selectedTeamIds.length}チームの代表者へメール送信します`
@@ -1192,7 +1281,8 @@ const EventDetailPage = () => {
                           (m) =>
                             (m.name || '').toLowerCase().includes(normalizedTeamSearchKw) ||
                             (m.kana || '').toLowerCase().includes(normalizedTeamSearchKw) ||
-                            (m.memberNo || '').toLowerCase().includes(normalizedTeamSearchKw)
+                            (m.memberNo || '').toLowerCase().includes(normalizedTeamSearchKw) ||
+                            (m.guardianName || '').toLowerCase().includes(normalizedTeamSearchKw)
                         )
                       : [];
 
@@ -1244,7 +1334,7 @@ const EventDetailPage = () => {
                         {team.remarks || '-'}
                         {Array.isArray(team.customSongDetails) && team.customSongDetails.length > 0 && (
                           <div style={{ fontSize: '0.75rem', color: '#2563eb', marginTop: '4px' }}>
-                            [未登録曲] {team.customSongDetails.map(c =>
+                            [未登録曲] {team.customSongDetails.map((c) =>
                               `第${c.priority}:${c.title}(${c.genre || 'ジャンル未入力'}${c.duration ? `/${c.duration}` : ''})`
                             ).join('、')}
                           </div>
@@ -1332,7 +1422,7 @@ const EventDetailPage = () => {
                 </button>
               </div>
 
-              <div style={{ maxHeight: '240px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ maxHeight: '260px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {editingTeam.members.map((m, idx) => (
                   <div key={idx} style={styles.memberCardMini}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
@@ -1377,30 +1467,30 @@ const EventDetailPage = () => {
                         18歳以下
                       </label>
                       {m.isUnder18 && (
-                        <div style={{ marginTop: '4px' }}>
-                          <input
-                            type="file"
-                            accept="image/*,.pdf"
-                            onChange={(e) => handleEditTeamMemberChange(idx, 'documentFile', e.target.files[0] || null)}
-                            style={{ fontSize: '0.8rem' }}
-                          />
-                          {m.documentFile ? (
-                            <div style={{ fontSize: '0.78rem', color: '#059669', fontWeight: 'bold', marginTop: '2px' }}>
-                              選択中: {m.documentFile.name}
-                            </div>
-                          ) : m.documentUrl ? (
-                            <div style={{ fontSize: '0.78rem', color: '#334155', marginTop: '2px' }}>
-                              登録済み: {m.documentName || '証明書類'}
-                              <a
-                                href={m.documentUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{ marginLeft: '10px', color: '#2563eb', textDecoration: 'underline' }}
-                              >
-                                別タブで確認
-                              </a>
-                            </div>
-                          ) : null}
+                        <div style={styles.minorDetailBox}>
+                          <div style={styles.rowInputs}>
+                            <label style={{ ...styles.label, flex: 1 }}>
+                              生年月日 <span style={styles.required}>*</span>
+                              <input
+                                type="date"
+                                value={m.birthDate || ''}
+                                onChange={(e) => handleEditTeamMemberChange(idx, 'birthDate', e.target.value)}
+                                required={m.isUnder18}
+                                style={styles.input}
+                              />
+                            </label>
+                            <label style={{ ...styles.label, flex: 1 }}>
+                              保護者名 <span style={styles.required}>*</span>
+                              <input
+                                type="text"
+                                value={m.guardianName || ''}
+                                onChange={(e) => handleEditTeamMemberChange(idx, 'guardianName', e.target.value)}
+                                placeholder="例: 山田 花子"
+                                required={m.isUnder18}
+                                style={styles.input}
+                              />
+                            </label>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1596,7 +1686,6 @@ const EventDetailPage = () => {
           <div style={styles.modalContentLarge}>
             <h2 style={{ marginTop: 0, marginBottom: '15px' }}>管理者によるチームエントリー追加</h2>
             <form onSubmit={handleAdminAddTeam} style={styles.form}>
-
               <div style={styles.searchSelectBox}>
                 <label style={styles.label}>
                   代表者検索（LID・名前・フリガナ）:
@@ -1684,7 +1773,7 @@ const EventDetailPage = () => {
                 </button>
               </div>
 
-              <div style={{ maxHeight: '220px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ maxHeight: '240px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {members.map((m, idx) => (
                   <div key={idx} style={styles.memberCardMini}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
@@ -1729,12 +1818,31 @@ const EventDetailPage = () => {
                         18歳以下
                       </label>
                       {m.isUnder18 && (
-                        <input
-                          type="file"
-                          accept="image/*,.pdf"
-                          onChange={(e) => handleMemberChange(idx, 'documentFile', e.target.files[0] || null)}
-                          style={{ fontSize: '0.8rem', marginTop: '4px' }}
-                        />
+                        <div style={styles.minorDetailBox}>
+                          <div style={styles.rowInputs}>
+                            <label style={{ ...styles.label, flex: 1 }}>
+                              生年月日 <span style={styles.required}>*</span>
+                              <input
+                                type="date"
+                                value={m.birthDate || ''}
+                                onChange={(e) => handleMemberChange(idx, 'birthDate', e.target.value)}
+                                required={m.isUnder18}
+                                style={styles.input}
+                              />
+                            </label>
+                            <label style={{ ...styles.label, flex: 1 }}>
+                              保護者名 <span style={styles.required}>*</span>
+                              <input
+                                type="text"
+                                value={m.guardianName || ''}
+                                onChange={(e) => handleMemberChange(idx, 'guardianName', e.target.value)}
+                                placeholder="例: 山田 花子"
+                                required={m.isUnder18}
+                                style={styles.input}
+                              />
+                            </label>
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -2026,7 +2134,7 @@ const EventDetailPage = () => {
 const styles = {
   container: { padding: '20px 30px', backgroundColor: '#f8fafc', minHeight: '100vh', fontFamily: 'sans-serif' },
   backBtn: { marginBottom: '15px', padding: '6px 14px', cursor: 'pointer', border: '1px solid #cbd5e1', borderRadius: '6px', background: '#ffffff', fontSize: '0.85rem', color: '#475569' },
-  headerRow: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '20px', marginBottom: '20px' },
+  headerRow: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '20px', marginBottom: '16px' },
   titleBlock: { display: 'flex', flexDirection: 'column' },
   eventTitle: { fontSize: '1.8rem', fontWeight: 'bold', color: '#0f172a', margin: 0 },
   locationText: { fontSize: '0.95rem', color: '#475569', marginTop: '2px' },
@@ -2035,12 +2143,77 @@ const styles = {
   metaLabel: { fontWeight: 'bold', color: '#0f172a' },
   metaValue: { color: '#334155' },
   editBtn: { marginLeft: 'auto', backgroundColor: '#f28b82', color: '#ffffff', border: 'none', padding: '10px 22px', borderRadius: '20px', fontSize: '0.95rem', fontWeight: 'bold', cursor: 'pointer' },
+  approvalBanner: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '12px',
+    backgroundColor: '#ffffff',
+    border: '1px solid #cbd5e1',
+    borderRadius: '12px',
+    padding: '14px 20px',
+    marginBottom: '18px',
+    boxShadow: '0 1px 3px rgba(0,0,0,0.03)'
+  },
+  approvalStatusGroup: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '10px'
+  },
+  statusApprovedPill: {
+    backgroundColor: '#dcfce7',
+    color: '#15803d',
+    border: '1px solid #86efac',
+    padding: '5px 12px',
+    borderRadius: '999px',
+    fontSize: '0.82rem',
+    fontWeight: 'bold'
+  },
+  statusDraftPill: {
+    backgroundColor: '#fef3c7',
+    color: '#b45309',
+    border: '1px solid #fcd34d',
+    padding: '5px 12px',
+    borderRadius: '999px',
+    fontSize: '0.82rem',
+    fontWeight: 'bold'
+  },
+  approvalHintText: {
+    fontSize: '0.84rem',
+    color: '#475569'
+  },
+  approvalBtnGroup: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px'
+  },
+  approveOrderBtn: {
+    backgroundColor: '#0f172a',
+    color: '#ffffff',
+    border: 'none',
+    padding: '10px 18px',
+    borderRadius: '8px',
+    fontSize: '0.88rem',
+    fontWeight: 'bold',
+    cursor: 'pointer'
+  },
+  unlockOrderBtn: {
+    backgroundColor: '#fff7ed',
+    color: '#c2410c',
+    border: '1px solid #fdba74',
+    padding: '8px 14px',
+    borderRadius: '8px',
+    fontSize: '0.84rem',
+    fontWeight: 'bold',
+    cursor: 'pointer'
+  },
   card: { background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '24px', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' },
   cardHeaderRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' },
   entryCountHeader: { fontSize: '1.05rem', color: '#1e293b', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' },
   selectedCountPill: { display: 'inline-block', backgroundColor: '#dcfce7', color: '#166534', border: '1px solid #86efac', borderRadius: '999px', padding: '2px 10px', fontSize: '0.8rem', fontWeight: 'bold', marginLeft: '6px' },
   headerActionsRight: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
-  bulkCheckBtn: { backgroundColor: '#f1f5f9', color: '#1e293b', border: '1px solid #cbd5e1', padding: '8px 12px', borderRadius: '8px', fontSize: '0.84rem', fontWeight: 'bold', cursor: 'pointer' },
   searchBoxInline: { display: 'flex', alignItems: 'center', gap: '6px' },
   listSearchInput: { padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.88rem', minWidth: '240px', backgroundColor: '#fff' },
   clearSearchBtn: { padding: '8px 10px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#f1f5f9', color: '#475569', fontSize: '0.8rem', cursor: 'pointer' },
@@ -2078,6 +2251,7 @@ const styles = {
   memberSectionHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' },
   addMemberBtnSmall: { padding: '4px 10px', backgroundColor: '#eff6ff', color: '#2563eb', border: '1px solid #2563eb', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 'bold', cursor: 'pointer' },
   memberCardMini: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '8px' },
+  minorDetailBox: { marginTop: '8px', padding: '10px', backgroundColor: '#fff7ed', border: '1px solid #fed7aa', borderRadius: '6px' },
   removeRowBtn: { backgroundColor: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', borderRadius: '4px', fontSize: '0.75rem', padding: '2px 6px', cursor: 'pointer' },
   songSelectGroup: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', padding: '12px', borderRadius: '8px' },
   customBadge: { backgroundColor: '#fef3c7', color: '#b45309', fontSize: '0.72rem', padding: '2px 6px', borderRadius: '4px', marginLeft: '6px' },

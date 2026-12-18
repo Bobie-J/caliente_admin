@@ -47,6 +47,7 @@ const BillingPage = () => {
   const [loading, setLoading] = useState(true);
   const [events, setEvents] = useState([]);
   const [billingsMap, setBillingsMap] = useState({}); // eventId -> { [repKeyOrName]: billingData }
+  const [billingsByIdMap, setBillingsByIdMap] = useState({}); // eventId -> { [billDocId]: billingData }
   const [selectedEventId, setSelectedEventId] = useState('');
   const [eventTeams, setEventTeams] = useState([]);
   const [instructorsMap, setInstructorsMap] = useState(new Map());
@@ -54,6 +55,10 @@ const BillingPage = () => {
 
   // 明細書モーダル表示用のステート（管理画面内プレビュー用）
   const [activeBillModal, setActiveBillModal] = useState(null); // { event, rep, billingRecord }
+
+  // イベント総売り上げ確認モーダル用ステート
+  const [activeSalesModal, setActiveSalesModal] = useState(null);
+  const [loadingSales, setLoadingSales] = useState(false);
 
   // ステップ管理
   const [step, setStep] = useState(1);
@@ -94,15 +99,22 @@ const BillingPage = () => {
         });
         setInstructorsMap(instMap);
 
-        // Billings 取得（eventIdごとの代表者別明細も保持）
+        // Billings 取得（eventIdごとの代表者別明細と、重複なしIDマップも保持）
         const billingsSnap = await getDocs(collection(db, 'billings'));
         const billingDataMap = {}; // eventId -> { [repEmail || repName]: billingDoc }
+        const uniqueBillingMap = {}; // eventId -> { [docId]: billingDoc }
+
         billingsSnap.docs.forEach(d => {
           const bData = { id: d.id, ...d.data() };
           if (bData.eventId) {
             if (!billingDataMap[bData.eventId]) {
               billingDataMap[bData.eventId] = {};
             }
+            if (!uniqueBillingMap[bData.eventId]) {
+              uniqueBillingMap[bData.eventId] = {};
+            }
+            uniqueBillingMap[bData.eventId][d.id] = bData;
+
             if (bData.repEmail) {
               billingDataMap[bData.eventId][bData.repEmail] = bData;
             }
@@ -112,6 +124,7 @@ const BillingPage = () => {
           }
         });
         setBillingsMap(billingDataMap);
+        setBillingsByIdMap(uniqueBillingMap);
 
         const eventsSnap = await getDocs(collection(db, 'events'));
         const todayStr = new Date().toISOString().split('T')[0];
@@ -137,6 +150,100 @@ const BillingPage = () => {
     };
     fetchData();
   }, []);
+
+  // STEP 1: イベント総売り上げモーダルを開く
+  const handleOpenSalesModal = async (eventObj) => {
+    const eventBillsMap = billingsByIdMap[eventObj.id] || {};
+    const billRecords = Object.values(eventBillsMap);
+    if (billRecords.length === 0) {
+      return alert('このイベントの請求明細データが見つかりません。');
+    }
+
+    try {
+      setLoadingSales(true);
+
+      // チーム情報から「全○部」を算出
+      const teamsSnap = await getDocs(collection(db, 'events', eventObj.id, 'teams'));
+      const teamsList = teamsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const uniqueSections = Array.from(
+        new Set(
+          teamsList
+            .map(t => String(t.section ?? '').trim())
+            .filter(Boolean)
+        )
+      );
+      const sectionCount = uniqueSections.length;
+
+      // 代表者別明細を合算
+      let teamCount = 0;
+      let entryFeeTotal = 0;
+      let memberCount = 0;
+      let memberFeeTotal = 0;
+      let generalCount = 0;
+      let generalFeeTotal = 0;
+      let under18Count = 0;
+      let under18FeeTotal = 0;
+      let grandTotal = 0;
+
+      billRecords.forEach(b => {
+        const bd = b.breakdown || {};
+        teamCount += Number(bd.teamCount || 0);
+        entryFeeTotal += Number(bd.entryFeeTotal || 0);
+        memberCount += Number(bd.memberCount || 0);
+        memberFeeTotal += Number(bd.memberFeeTotal || 0);
+        generalCount += Number(bd.generalCount || 0);
+        generalFeeTotal += Number(bd.generalFeeTotal || 0);
+        under18Count += Number(bd.under18Count || 0);
+        under18FeeTotal += Number(bd.under18FeeTotal || 0);
+        grandTotal += Number(bd.totalAmount || 0);
+      });
+
+      const basePricing = billRecords.find(b => b.pricingConfig)?.pricingConfig || pricingConfig;
+      const effectiveUnder18Fee = Math.min(
+        Number(basePricing.under18Fee ?? 0),
+        Number(basePricing.memberFee ?? 0)
+      );
+
+      // 最新の作成日・発行日を取得
+      const latestIssueDate =
+        billRecords
+          .map(b => b.issueDate)
+          .filter(Boolean)
+          .sort()
+          .pop() || formatTodaySlash();
+
+      setActiveSalesModal({
+        event: eventObj,
+        sectionCount,
+        uniqueSections,
+        repCount: billRecords.length,
+        latestIssueDate,
+        pricing: {
+          entryFee: Number(basePricing.entryFee ?? 0),
+          memberFee: Number(basePricing.memberFee ?? 0),
+          generalFee: Number(basePricing.generalFee ?? 0),
+          under18Fee: effectiveUnder18Fee
+        },
+        totals: {
+          teamCount,
+          entryFeeTotal,
+          memberCount,
+          memberFeeTotal,
+          generalCount,
+          generalFeeTotal,
+          under18Count,
+          under18FeeTotal,
+          grandTotal,
+          totalParticipants: memberCount + generalCount + under18Count
+        }
+      });
+    } catch (err) {
+      console.error('総売り上げ集計エラー:', err);
+      alert('総売り上げの集計に失敗しました。');
+    } finally {
+      setLoadingSales(false);
+    }
+  };
 
   // 2. イベント選択時にチーム情報集計
   const handleSelectEvent = async (eventId) => {
@@ -239,7 +346,7 @@ const BillingPage = () => {
             repData.under18Count += 1;
             repData.detailedMembers.push({
               name: m.name || '名前なし',
-              status: '18歳以下 (証明書確認済)'
+              status: '18歳以下 (生年月日・保護者確認済)'
             });
           } else if (hasMemberNo) {
             repData.memberCount += 1;
@@ -352,6 +459,7 @@ const BillingPage = () => {
       const issuedDateStr = formatTodaySlash();
 
       const updatedMapForEvent = {};
+      const updatedByIdForEvent = {};
 
       for (const rep of representativesSummary) {
         const { billDocId, payload } = buildBillingPayloadForRep(
@@ -362,6 +470,7 @@ const BillingPage = () => {
         );
         await setDoc(doc(db, 'billings', billDocId), payload, { merge: true });
 
+        updatedByIdForEvent[billDocId] = payload;
         if (rep.repEmail) updatedMapForEvent[rep.repEmail] = payload;
         if (rep.repName) updatedMapForEvent[rep.repName] = payload;
       }
@@ -371,6 +480,13 @@ const BillingPage = () => {
         [selectedEventId]: {
           ...(prev[selectedEventId] || {}),
           ...updatedMapForEvent
+        }
+      }));
+      setBillingsByIdMap(prev => ({
+        ...prev,
+        [selectedEventId]: {
+          ...(prev[selectedEventId] || {}),
+          ...updatedByIdForEvent
         }
       }));
 
@@ -429,6 +545,7 @@ const BillingPage = () => {
       const todayStr = formatTodaySlash();
       const sendBatchId = `bill_send_${Date.now()}`;
       const updatedMapForEvent = {};
+      const updatedByIdForEvent = {};
 
       for (const rep of sendableReps) {
         const existingRecord =
@@ -468,6 +585,7 @@ const BillingPage = () => {
 
         await emailjs.send(serviceId, templateId, templateParams, publicKey);
 
+        updatedByIdForEvent[billDocId] = payload;
         if (rep.repEmail) updatedMapForEvent[rep.repEmail] = payload;
         if (rep.repName) updatedMapForEvent[rep.repName] = payload;
       }
@@ -477,6 +595,13 @@ const BillingPage = () => {
         [selectedEventId]: {
           ...(prev[selectedEventId] || {}),
           ...updatedMapForEvent
+        }
+      }));
+      setBillingsByIdMap(prev => ({
+        ...prev,
+        [selectedEventId]: {
+          ...(prev[selectedEventId] || {}),
+          ...updatedByIdForEvent
         }
       }));
 
@@ -581,7 +706,7 @@ const BillingPage = () => {
       {step === 1 && (
         <div style={styles.card}>
           <h2 style={styles.cardTitle}>STEP 1: 明細書を作成するイベントを選択</h2>
-          <p style={styles.subDesc}>条件を指定してイベントを絞り込み、選択してください。</p>
+          <p style={styles.subDesc}>条件を指定してイベントを絞り込み、選択してください。発行済みのイベントは総売り上げを確認できます。</p>
 
           <div style={styles.filterBar}>
             <div style={styles.filterItem}>
@@ -653,13 +778,25 @@ const BillingPage = () => {
                       <span style={{ fontSize: '0.85rem', color: '#64748b' }}>開催日: {ev.date || ev.eventDate || '未設定'}</span>
                       {isIssued && <span style={styles.issuedBadge}>発行済み</span>}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectEvent(ev.id)}
-                      style={isIssued ? styles.selectEventAltBtn : styles.selectEventBtn}
-                    >
-                      {isIssued ? '内容を確認・再調整 →' : 'このイベントを選択 →'}
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      {isIssued && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenSalesModal(ev)}
+                          disabled={loadingSales}
+                          style={styles.salesCheckBtn}
+                        >
+                          {loadingSales ? '集計中...' : '📊 売り上げ確認'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleSelectEvent(ev.id)}
+                        style={isIssued ? styles.selectEventAltBtn : styles.selectEventBtn}
+                      >
+                        {isIssued ? '内容を確認・再調整 →' : 'このイベントを選択 →'}
+                      </button>
+                    </div>
                   </div>
                 );
               })
@@ -944,6 +1081,117 @@ const BillingPage = () => {
       )}
 
       {/* =========================================================
+          イベント総売り上げ確認モーダル（明細書と同形式の表）
+         ========================================================= */}
+      {activeSalesModal && (
+        <div className="invoice-print-modal-overlay" style={styles.modalOverlay}>
+          <div className="invoice-print-modal-content" style={styles.modalContent}>
+            <div className="no-print" style={styles.modalHeaderNoPrint}>
+              <button type="button" onClick={() => window.print()} style={styles.printBtn}>🖨️ 印刷 / PDF保存</button>
+              <button type="button" onClick={() => setActiveSalesModal(null)} style={styles.closeModalBtn}>✕ 閉じる</button>
+            </div>
+
+            <div id="invoice-print-area" style={styles.invoicePaper}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '20px' }}>
+                <div style={{ fontSize: '0.85rem' }}>
+                  最終明細発行日 {activeSalesModal.latestIssueDate}
+                </div>
+                <div style={styles.sectionBadge}>
+                  {activeSalesModal.sectionCount > 0 ? `全 ${activeSalesModal.sectionCount} 部` : '部数未設定'}
+                </div>
+              </div>
+
+              <div style={{ textAlign: 'center', margin: '10px 0 30px 0' }}>
+                <span style={{ fontSize: '1.5rem', fontWeight: 'bold', backgroundColor: '#e2e8f0', padding: '6px 36px', letterSpacing: '3px' }}>
+                  総売り上げ明細
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', borderBottom: '2px solid #000', paddingBottom: '10px', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
+                <div>
+                  <div style={{ fontSize: '1.2rem', fontWeight: 'bold' }}>
+                    {activeSalesModal.event?.name || 'イベント名'}
+                  </div>
+                  <div style={{ fontSize: '0.88rem', color: '#334155', marginTop: '4px' }}>
+                    @{activeSalesModal.event?.prefecture || ''} {activeSalesModal.event?.location || '会場未設定'} / {activeSalesModal.event?.date || activeSalesModal.event?.eventDate || '開催日未設定'} 開催分
+                  </div>
+                </div>
+                <div style={{ textAlign: 'right', fontSize: '0.9rem', color: '#334155' }}>
+                  <div>
+                    <strong>開催部数：</strong>
+                    {activeSalesModal.sectionCount > 0 ? `全 ${activeSalesModal.sectionCount} 部` : '未設定'}
+                  </div>
+                  <div>
+                    <strong>代表者数：</strong>{activeSalesModal.repCount} 名 / <strong>参加人数合計：</strong>{activeSalesModal.totals.totalParticipants} 名
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#f8fafc', border: '1px solid #cbd5e1', padding: '14px 18px', marginBottom: '20px' }}>
+                <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#0f172a' }}>
+                  総売り上げ合計：¥{activeSalesModal.totals.grandTotal.toLocaleString()}
+                </div>
+                <div style={{ fontSize: '0.92rem', fontWeight: 'bold', color: '#0f766e' }}>
+                  {activeSalesModal.sectionCount > 0 ? `全 ${activeSalesModal.sectionCount} 部 開催` : '部数情報なし'}
+                </div>
+              </div>
+
+              {/* 総売り上げ明細テーブル */}
+              <table style={styles.invoiceTable}>
+                <thead>
+                  <tr>
+                    <th style={styles.invoiceTh}>品目（区分別）</th>
+                    <th style={{ ...styles.invoiceTh, width: '110px', textAlign: 'right' }}>単価</th>
+                    <th style={{ ...styles.invoiceTh, width: '90px', textAlign: 'center' }}>数量</th>
+                    <th style={{ ...styles.invoiceTh, width: '140px', textAlign: 'right' }}>金額</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td style={styles.invoiceTd}>チームエントリー料</td>
+                    <td style={styles.invoiceTdRight}>¥{activeSalesModal.pricing.entryFee.toLocaleString()}</td>
+                    <td style={styles.invoiceTdCenter}>{activeSalesModal.totals.teamCount} チーム</td>
+                    <td style={styles.invoiceTdRight}>¥{activeSalesModal.totals.entryFeeTotal.toLocaleString()}</td>
+                  </tr>
+                  <tr>
+                    <td style={styles.invoiceTd}>ZINメンバー・参加費</td>
+                    <td style={styles.invoiceTdRight}>¥{activeSalesModal.pricing.memberFee.toLocaleString()}</td>
+                    <td style={styles.invoiceTdCenter}>{activeSalesModal.totals.memberCount} 名</td>
+                    <td style={styles.invoiceTdRight}>¥{activeSalesModal.totals.memberFeeTotal.toLocaleString()}</td>
+                  </tr>
+                  <tr>
+                    <td style={styles.invoiceTd}>一般・参加費</td>
+                    <td style={styles.invoiceTdRight}>¥{activeSalesModal.pricing.generalFee.toLocaleString()}</td>
+                    <td style={styles.invoiceTdCenter}>{activeSalesModal.totals.generalCount} 名</td>
+                    <td style={styles.invoiceTdRight}>¥{activeSalesModal.totals.generalFeeTotal.toLocaleString()}</td>
+                  </tr>
+                  <tr>
+                    <td style={styles.invoiceTd}>18歳以下・参加費</td>
+                    <td style={styles.invoiceTdRight}>¥{activeSalesModal.pricing.under18Fee.toLocaleString()}</td>
+                    <td style={styles.invoiceTdCenter}>{activeSalesModal.totals.under18Count} 名</td>
+                    <td style={styles.invoiceTdRight}>¥{activeSalesModal.totals.under18FeeTotal.toLocaleString()}</td>
+                  </tr>
+                  <tr style={{ backgroundColor: '#f1f5f9', fontWeight: 'bold' }}>
+                    <td style={styles.invoiceTd} colSpan="2">総売り上げ合計</td>
+                    <td style={styles.invoiceTdCenter}>
+                      計 {activeSalesModal.totals.totalParticipants} 名
+                    </td>
+                    <td style={{ ...styles.invoiceTdRight, fontSize: '1.05rem', color: '#0f172a' }}>
+                      ¥{activeSalesModal.totals.grandTotal.toLocaleString()}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <div style={{ marginTop: '14px', fontSize: '0.8rem', color: '#64748b' }}>
+                ※ 発行済みの請求明細データ（{activeSalesModal.repCount} 名分）をもとに集計しています。
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================
           Web明細書プレビュー用モーダル (管理画面確認用)
          ========================================================= */}
       {activeBillModal && (
@@ -1083,10 +1331,12 @@ const styles = {
   filterInput: { padding: '5px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#fff', fontSize: '0.85rem' },
   clearFilterBtn: { padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#fff', color: '#dc2626', fontSize: '0.8rem', fontWeight: 'bold', cursor: 'pointer' },
   eventListContainer: { display: 'flex', flexDirection: 'column', gap: '8px' },
-  eventRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px' },
+  eventRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px', gap: '12px', flexWrap: 'wrap' },
   issuedBadge: { display: 'inline-block', backgroundColor: '#dcfce7', color: '#15803d', fontSize: '0.75rem', fontWeight: 'bold', padding: '2px 8px', borderRadius: '4px' },
+  salesCheckBtn: { padding: '8px 14px', backgroundColor: '#0f766e', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap' },
   selectEventBtn: { padding: '8px 16px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap' },
   selectEventAltBtn: { padding: '8px 16px', backgroundColor: '#475569', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap' },
+  sectionBadge: { display: 'inline-block', backgroundColor: '#ccfbf1', color: '#0f766e', border: '1px solid #5eead4', fontSize: '0.92rem', fontWeight: 'bold', padding: '4px 14px', borderRadius: '999px' },
   emptyBox: { padding: '20px', textAlign: 'center', color: '#94a3b8', backgroundColor: '#f8fafc', borderRadius: '6px', border: '1px dashed #cbd5e1' },
   backBtn: { padding: '6px 12px', backgroundColor: '#fff', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '0.85rem', color: '#475569', cursor: 'pointer' },
   tableWrapper: { width: '100%', overflowX: 'auto', marginTop: '12px' },

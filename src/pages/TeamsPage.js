@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { db, storage } from '../config/firebase';
+import { db } from '../config/firebase';
 import {
   collection,
   getDocs,
@@ -8,7 +8,6 @@ import {
   updateDoc,
   deleteDoc
 } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 
 const MAX_MEMBERS_LIMIT = 15; // チームメンバーの最大数
 
@@ -17,9 +16,8 @@ const createEmptyMember = () => ({
   kana: '',
   memberNo: '',
   isUnder18: false,
-  documentFile: null,
-  documentUrl: '',
-  documentName: ''
+  birthDate: '',
+  guardianName: ''
 });
 
 const TeamsPage = () => {
@@ -113,8 +111,11 @@ const TeamsPage = () => {
     for (let i = 0; i < members.length; i++) {
       const m = members[i];
       if (!m.name.trim()) return alert(`${i + 1}人目のメンバー名を入力してください。`);
-      if (m.isUnder18 && !m.documentFile && !m.documentUrl) {
-        return alert(`${i + 1}人目（${m.name}）は18歳以下にチェックが入っているため、証明書類をアップロードしてください。`);
+      if (m.isUnder18 && !(m.birthDate || '').trim()) {
+        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、生年月日を入力してください。`);
+      }
+      if (m.isUnder18 && !(m.guardianName || '').trim()) {
+        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、保護者名を入力してください。`);
       }
     }
     setRegStep(3);
@@ -138,19 +139,10 @@ const TeamsPage = () => {
     const updated = [...members];
     updated[index] = { ...updated[index], [field]: value };
     if (field === 'isUnder18' && !value) {
-      updated[index].documentFile = null;
-      updated[index].documentUrl = '';
-      updated[index].documentName = '';
+      updated[index].birthDate = '';
+      updated[index].guardianName = '';
     }
     setMembers(updated);
-  };
-
-  const uploadProofDocument = async (file, lid) => {
-    const safeName = `${Date.now()}_${file.name}`;
-    const storageRef = ref(storage, `under18_proofs/${lid}/${safeName}`);
-    const snapshot = await uploadBytes(storageRef, file);
-    const url = await getDownloadURL(snapshot.ref);
-    return { url, fileName: file.name };
   };
 
   // 最終登録実行 (代表者チームプールへのテンプレート保存)
@@ -164,26 +156,15 @@ const TeamsPage = () => {
       setSubmitting(true);
       const today = new Date().toISOString().split('T')[0];
 
-      const formattedMembers = [];
-      for (const m of members) {
-        let docUrl = m.documentUrl || '';
-        let docName = m.documentName || '';
-        if (m.isUnder18 && m.documentFile) {
-          const uploaded = await uploadProofDocument(m.documentFile, selectedLid);
-          docUrl = uploaded.url;
-          docName = uploaded.fileName;
-        }
-        formattedMembers.push({
-          name: m.name.trim(),
-          kana: (m.kana || '').trim(),
-          memberNo: (m.memberNo || '').trim(),
-          isUnder18: Boolean(m.isUnder18),
-          documentUrl: docUrl,
-          documentName: docName
-        });
-      }
+      const formattedMembers = members.map((m) => ({
+        name: m.name.trim(),
+        kana: (m.kana || '').trim(),
+        memberNo: (m.memberNo || '').trim(),
+        isUnder18: Boolean(m.isUnder18),
+        birthDate: m.isUnder18 ? (m.birthDate || '').trim() : '',
+        guardianName: m.isUnder18 ? (m.guardianName || '').trim() : ''
+      }));
 
-      // 代表者のチームプールへ保存 (instructors/{lid}/teams)
       const poolTeamData = {
         teamName: teamName.trim(),
         kana: teamKana.trim(),
@@ -212,7 +193,14 @@ const TeamsPage = () => {
     setEditingTeam({
       ...team,
       teamName: team.teamName || team.name || '',
-      members: (team.members || []).map((m) => ({ ...m, documentFile: null }))
+      members: (team.members || []).map((m) => ({
+        name: m.name || '',
+        kana: m.kana || '',
+        memberNo: m.memberNo || '',
+        isUnder18: Boolean(m.isUnder18),
+        birthDate: m.birthDate || '',
+        guardianName: m.guardianName || ''
+      }))
     });
   };
 
@@ -220,9 +208,8 @@ const TeamsPage = () => {
     const updated = [...editingTeam.members];
     updated[index] = { ...updated[index], [field]: value };
     if (field === 'isUnder18' && !value) {
-      updated[index].documentFile = null;
-      updated[index].documentUrl = '';
-      updated[index].documentName = '';
+      updated[index].birthDate = '';
+      updated[index].guardianName = '';
     }
     setEditingTeam({ ...editingTeam, members: updated });
   };
@@ -255,31 +242,24 @@ const TeamsPage = () => {
     for (let i = 0; i < editingTeam.members.length; i++) {
       const m = editingTeam.members[i];
       if (!m.name.trim()) return alert(`${i + 1}人目のメンバー名を入力してください。`);
-      if (m.isUnder18 && !m.documentFile && !m.documentUrl) {
-        return alert(`${i + 1}人目（${m.name}）は18歳以下ですが、証明書類が未登録です。アップロードしてください。`);
+      if (m.isUnder18 && !(m.birthDate || '').trim()) {
+        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、生年月日を入力してください。`);
+      }
+      if (m.isUnder18 && !(m.guardianName || '').trim()) {
+        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、保護者名を入力してください。`);
       }
     }
 
     try {
       setSavingEdit(true);
-      const formattedMembers = [];
-      for (const m of editingTeam.members) {
-        let docUrl = m.documentUrl || '';
-        let docName = m.documentName || '';
-        if (m.isUnder18 && m.documentFile) {
-          const uploaded = await uploadProofDocument(m.documentFile, editingTeam.leaderLid);
-          docUrl = uploaded.url;
-          docName = uploaded.fileName;
-        }
-        formattedMembers.push({
-          name: m.name.trim(),
-          kana: (m.kana || '').trim(),
-          memberNo: (m.memberNo || '').trim(),
-          isUnder18: Boolean(m.isUnder18),
-          documentUrl: docUrl,
-          documentName: docName
-        });
-      }
+      const formattedMembers = editingTeam.members.map((m) => ({
+        name: m.name.trim(),
+        kana: (m.kana || '').trim(),
+        memberNo: (m.memberNo || '').trim(),
+        isUnder18: Boolean(m.isUnder18),
+        birthDate: m.isUnder18 ? (m.birthDate || '').trim() : '',
+        guardianName: m.isUnder18 ? (m.guardianName || '').trim() : ''
+      }));
 
       const today = new Date().toISOString().split('T')[0];
       const teamDocRef = doc(db, 'instructors', editingTeam.leaderLid, 'teams', editingTeam.id);
@@ -335,7 +315,10 @@ const TeamsPage = () => {
       (team.teamName || '').toLowerCase().includes(kw) ||
       (team.kana || '').toLowerCase().includes(kw);
     const matchMember = (team.members || []).some(
-      (m) => (m.name || '').toLowerCase().includes(kw) || (m.kana || '').toLowerCase().includes(kw)
+      (m) =>
+        (m.name || '').toLowerCase().includes(kw) ||
+        (m.kana || '').toLowerCase().includes(kw) ||
+        (m.guardianName || '').toLowerCase().includes(kw)
     );
     return matchLeader || matchTeam || matchMember;
   });
@@ -511,23 +494,34 @@ const TeamsPage = () => {
                         checked={member.isUnder18}
                         onChange={(e) => handleMemberChange(idx, 'isUnder18', e.target.checked)}
                       />
-                      18歳以下（年齢証明・保護者同意書が必要）
+                      18歳以下（生年月日・保護者名の入力が必要）
                     </label>
 
                     {member.isUnder18 && (
-                      <div style={styles.uploadBox}>
-                        <label style={styles.uploadLabel}>
-                          証明書類をアップロード <span style={styles.required}>*</span>:
-                          <input
-                            type="file"
-                            accept="image/*,.pdf"
-                            onChange={(e) => handleMemberChange(idx, 'documentFile', e.target.files[0] || null)}
-                            style={{ marginLeft: '8px' }}
-                          />
-                        </label>
-                        {member.documentFile && (
-                          <span style={styles.fileSelectedText}>選択中: {member.documentFile.name}</span>
-                        )}
+                      <div style={styles.minorDetailBox}>
+                        <div style={styles.rowInputs}>
+                          <label style={{ ...styles.label, flex: 1 }}>
+                            生年月日 <span style={styles.required}>*</span>
+                            <input
+                              type="date"
+                              value={member.birthDate || ''}
+                              onChange={(e) => handleMemberChange(idx, 'birthDate', e.target.value)}
+                              required={member.isUnder18}
+                              style={styles.input}
+                            />
+                          </label>
+                          <label style={{ ...styles.label, flex: 1 }}>
+                            保護者名 <span style={styles.required}>*</span>
+                            <input
+                              type="text"
+                              value={member.guardianName || ''}
+                              onChange={(e) => handleMemberChange(idx, 'guardianName', e.target.value)}
+                              placeholder="例: 鈴木 花子"
+                              required={member.isUnder18}
+                              style={styles.input}
+                            />
+                          </label>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -749,7 +743,7 @@ const TeamsPage = () => {
                       </label>
                     </div>
 
-                    {/* 18歳以下 ＆ ファイルアップロード (編集用) */}
+                    {/* 18歳以下 ＆ 生年月日・保護者名 (編集用) */}
                     <div style={styles.under18Row}>
                       <label style={styles.checkboxLabel}>
                         <input
@@ -757,38 +751,37 @@ const TeamsPage = () => {
                           checked={m.isUnder18 || false}
                           onChange={(e) => handleEditMemberChange(idx, 'isUnder18', e.target.checked)}
                         />
-                        18歳以下（年齢証明・保護者同意書が必要）
+                        18歳以下（生年月日・保護者名の入力が必要）
                       </label>
 
                       {m.isUnder18 && (
-                        <div style={styles.uploadBox}>
-                          <label style={styles.uploadLabel}>
-                            証明書類をアップロード {m.documentUrl ? '（新しいファイルで上書き）' : <span style={styles.required}>*</span>}:
-                            <input
-                              type="file"
-                              accept="image/*,.pdf"
-                              onChange={(e) => handleEditMemberChange(idx, 'documentFile', e.target.files[0] || null)}
-                              style={{ marginLeft: '8px' }}
-                            />
-                          </label>
-
-                          {/* 選択状況・登録状況の表示 */}
-                          {m.documentFile ? (
-                            <span style={styles.fileSelectedText}>選択中: {m.documentFile.name}</span>
-                          ) : m.documentUrl ? (
-                            <span style={{ ...styles.fileSelectedText, color: '#0f172a' }}>
-                              登録済み: {m.documentName || 'ファイルあり'}
-                              <a href={m.documentUrl} target="_blank" rel="noreferrer" style={{ marginLeft: '12px', color: '#2563eb', textDecoration: 'underline' }}>
-                                別タブで確認
-                              </a>
-                            </span>
-                          ) : (
-                            <span style={{ ...styles.fileSelectedText, color: '#ef4444' }}>未登録（アップロードが必要です）</span>
-                          )}
+                        <div style={styles.minorDetailBox}>
+                          <div style={styles.rowInputs}>
+                            <label style={{ ...styles.label, flex: 1 }}>
+                              生年月日 <span style={styles.required}>*</span>
+                              <input
+                                type="date"
+                                value={m.birthDate || ''}
+                                onChange={(e) => handleEditMemberChange(idx, 'birthDate', e.target.value)}
+                                required={m.isUnder18}
+                                style={styles.input}
+                              />
+                            </label>
+                            <label style={{ ...styles.label, flex: 1 }}>
+                              保護者名 <span style={styles.required}>*</span>
+                              <input
+                                type="text"
+                                value={m.guardianName || ''}
+                                onChange={(e) => handleEditMemberChange(idx, 'guardianName', e.target.value)}
+                                placeholder="例: 鈴木 花子"
+                                required={m.isUnder18}
+                                style={styles.input}
+                              />
+                            </label>
+                          </div>
                         </div>
                       )}
                     </div>
-
                   </div>
                 ))}
               </div>
@@ -836,9 +829,7 @@ const styles = {
   memberGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' },
   under18Row: { marginTop: '12px', paddingTop: '10px', borderTop: '1px dashed #cbd5e1' },
   checkboxLabel: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', fontWeight: 'bold', color: '#334155', cursor: 'pointer' },
-  uploadBox: { marginTop: '8px', padding: '10px 12px', backgroundColor: '#fff', border: '1px solid #cbd5e1', borderRadius: '6px' },
-  uploadLabel: { fontSize: '0.85rem', color: '#334155', fontWeight: 'bold' },
-  fileSelectedText: { display: 'block', marginTop: '6px', fontSize: '0.82rem', color: '#059669', fontWeight: 'bold' },
+  minorDetailBox: { marginTop: '8px', padding: '12px', backgroundColor: '#fff7ed', border: '1px solid #fed7aa', borderRadius: '6px' },
   footerActions: { display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '20px', paddingTop: '15px', borderTop: '1px solid #e2e8f0' },
   primaryBtn: { backgroundColor: '#f6b179', color: '#1e293b', border: 'none', padding: '10px 22px', borderRadius: '8px', fontSize: '0.92rem', fontWeight: 'bold', cursor: 'pointer', boxShadow: '0 2px 4px rgba(0,0,0,0.08)' },
   submitBtn: { backgroundColor: '#2563eb', color: '#ffffff', border: 'none', padding: '10px 24px', borderRadius: '8px', fontSize: '0.92rem', fontWeight: 'bold', cursor: 'pointer' },
