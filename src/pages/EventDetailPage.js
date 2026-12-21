@@ -14,7 +14,6 @@ import {
   serverTimestamp
 } from 'firebase/firestore';
 
-// 複数のメールフォーマット用テンプレートID管理（Create React App 環境変数）
 const EMAILJS_TEMPLATE_IDS = {
   performanceOrder:
     process.env.REACT_APP_EMAILJS_TEMPLATE_ID_PERFORMANCE_ORDER ||
@@ -77,9 +76,6 @@ const createEmptySongSlot = (initialTitle = '', customDetail = null, allSongs = 
   };
 };
 
-// ==========================================
-// 「もしかして」候補算出ヘルパー（AI不使用・軽量）
-// ==========================================
 const normalizeForMatch = (str = '') => {
   const katakanaToHiragana = str.replace(/[\u30a1-\u30f6]/g, (ch) =>
     String.fromCharCode(ch.charCodeAt(0) - 0x60)
@@ -132,7 +128,6 @@ const findSimilarSongs = (inputTitle, allSongs, limit = 3) => {
     .map((item) => item.song);
 };
 
-// チームドキュメントから発表順の正の整数を取得
 const getTeamOrderNumber = (team) => {
   const raw =
     team.order ??
@@ -156,10 +151,8 @@ const EventDetailPage = () => {
   const [notifyingOrder, setNotifyingOrder] = useState(false);
   const [confirmingOrder, setConfirmingOrder] = useState(false);
 
-  // エントリー一覧の検索キーワード
   const [teamSearchKeyword, setTeamSearchKeyword] = useState('');
 
-  // イベント編集モーダル
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editFormData, setEditFormData] = useState({
     name: '', prefecture: '東京都', location: '', isPublic: true,
@@ -167,13 +160,11 @@ const EventDetailPage = () => {
     minMembers: 1, maxMembers: 9, instructorIds: []
   });
 
-  // 管理者によるチーム追加モーダル関連
   const [isAddTeamModalOpen, setIsAddTeamModalOpen] = useState(false);
   const [instructors, setInstructors] = useState([]);
   const [songs, setSongs] = useState([]);
   const [instructorTemplates, setInstructorTemplates] = useState([]);
 
-  // 追加フォームの状態
   const [selectedLid, setSelectedLid] = useState('');
   const [instructorSearchKeyword, setInstructorSearchKeyword] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
@@ -184,16 +175,15 @@ const EventDetailPage = () => {
   const [profileText, setProfileText] = useState('');
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
 
-  // 第1〜第3希望曲スロット（追加用）
   const [songSlots, setSongSlots] = useState([
     createEmptySongSlot(),
     createEmptySongSlot(),
     createEmptySongSlot()
   ]);
+  const [photographer, setPhotographer] = useState('');
   const [remarks, setRemarks] = useState('');
   const [submittingTeam, setSubmittingTeam] = useState(false);
 
-  // 管理者によるエントリーチーム編集モーダル関連
   const [editingTeam, setEditingTeam] = useState(null);
   const [editSongSlots, setEditSongSlots] = useState([
     createEmptySongSlot(),
@@ -202,7 +192,6 @@ const EventDetailPage = () => {
   ]);
   const [savingEditTeam, setSavingEditTeam] = useState(false);
 
-  // 発表順まとめページの公開共有URL
   const summaryPageUrl = `https://www.zumbafc.com/events/${eventId}/order-summary`;
 
   const fetchEventAndTeams = async () => {
@@ -261,12 +250,10 @@ const EventDetailPage = () => {
     fetchTemplates();
   }, [selectedLid]);
 
-  // 担当講師の対象候補（role が ZES または JAMMER）
   const eligibleInstructors = instructors.filter((inst) =>
     ['ZES', 'JAMMER'].includes(inst.role)
   );
 
-  // 発表順が確定（管理者承認済み）しているかどうかの判定
   const orderedTeams = teams
     .map((t) => ({ ...t, _orderNum: getTeamOrderNumber(t) }))
     .filter((t) => t._orderNum !== null)
@@ -277,7 +264,6 @@ const EventDetailPage = () => {
   );
   const isOrderDecided = isOrderApproved;
 
-  // 「代表者に発表順を連絡する準備ができた」承認処理（ZES/JAMMERの編集をロック）
   const handleApproveOrderReady = async () => {
     if (confirmingOrder || isOrderApproved) return;
 
@@ -294,12 +280,11 @@ const EventDetailPage = () => {
       await updateDoc(doc(db, 'events', eventId), {
         orderConfirmed: true,
         isOrderConfirmed: true,
+        orderStatus: 'approved',
         orderConfirmedAt: serverTimestamp()
       });
       await fetchEventAndTeams();
-      alert(
-        '発表順が確定しました！\n担当講師の編集はロックされました。'
-      );
+      alert('発表順が確定しました！\n担当講師の編集はロックされました。');
     } catch (err) {
       console.error('発表順承認エラー:', err);
       alert('承認処理に失敗しました。通信状況をご確認ください。');
@@ -308,7 +293,6 @@ const EventDetailPage = () => {
     }
   };
 
-  // 承認を解除して再調整できるようにする処理（必要時の差し戻し用）
   const handleUnlockOrderForAdjustment = async () => {
     if (confirmingOrder || !isOrderApproved) return;
 
@@ -324,7 +308,11 @@ const EventDetailPage = () => {
       setConfirmingOrder(true);
       await updateDoc(doc(db, 'events', eventId), {
         orderConfirmed: false,
-        isOrderConfirmed: false
+        isOrderConfirmed: false,
+        orderStatus: 'draft',
+        orderConfirmedAt: null,
+        orderApprovedAt: null,
+        approvedAt: null
       });
       await fetchEventAndTeams();
       alert('承認を解除しました。担当講師画面で再調整が可能になっています。');
@@ -336,7 +324,6 @@ const EventDetailPage = () => {
     }
   };
 
-  // 担当講師情報の解決
   const resolvedInstructors =
     Array.isArray(eventData?.assignedInstructors) && eventData.assignedInstructors.length > 0
       ? eventData.assignedInstructors.map((inst) => {
@@ -347,7 +334,6 @@ const EventDetailPage = () => {
         })
       : instructors.filter((inst) => (eventData?.instructorIds || []).includes(inst.id));
 
-  // エントリー一覧の絞り込み（チーム名・代表者・メンバー・希望曲）
   const normalizedTeamSearchKw = teamSearchKeyword.trim().toLowerCase();
   const displayedTeams = teams.filter((team) => {
     if (!normalizedTeamSearchKw) return true;
@@ -355,6 +341,7 @@ const EventDetailPage = () => {
     const tKana = (team.kana || '').toLowerCase();
     const leaderName = (team.leaderName || '').toLowerCase();
     const leaderLid = (team.leaderLid || '').toLowerCase();
+    const photographerText = (team.photographer || '').toLowerCase();
     const songsText = `${team.requestedSong1 || ''} ${team.requestedSong2 || ''} ${team.requestedSong3 || ''}`.toLowerCase();
     const matchMember = (team.members || []).some(
       (m) =>
@@ -369,12 +356,12 @@ const EventDetailPage = () => {
       tKana.includes(normalizedTeamSearchKw) ||
       leaderName.includes(normalizedTeamSearchKw) ||
       leaderLid.includes(normalizedTeamSearchKw) ||
+      photographerText.includes(normalizedTeamSearchKw) ||
       songsText.includes(normalizedTeamSearchKw) ||
       matchMember
     );
   });
 
-  // チームチェック操作
   const handleToggleTeamCheck = (teamId) => {
     setSelectedTeamIds((prev) =>
       prev.includes(teamId) ? prev.filter((id) => id !== teamId) : [...prev, teamId]
@@ -395,13 +382,11 @@ const EventDetailPage = () => {
     }
   };
 
-  // 発表順まとめページを別タブで開く
   const handleOpenSummaryPage = () => {
     if (!isOrderDecided) return;
     window.open(summaryPageUrl, '_blank', 'noopener,noreferrer');
   };
 
-  // 発表順まとめページの共有URLをコピー
   const handleCopySummaryUrl = async () => {
     if (!isOrderDecided) return;
     try {
@@ -413,7 +398,6 @@ const EventDetailPage = () => {
     }
   };
 
-  // EmailJS でチェックしたチームの代表者のみへ発表順を通知
   const handleNotifyPerformanceOrder = async (templateKey = 'performanceOrder') => {
     if (!isOrderDecided || notifyingOrder) return;
 
@@ -567,7 +551,6 @@ const EventDetailPage = () => {
     setMembers(members.filter((_, idx) => idx !== index));
   };
 
-  // 楽曲スロット操作（追加フォーム用）
   const updateSongSlot = (idx, patch) => {
     setSongSlots((prev) =>
       prev.map((slot, i) => (i === idx ? { ...slot, ...patch } : slot))
@@ -613,7 +596,6 @@ const EventDetailPage = () => {
     return (slot.selectedTitle || '').trim();
   };
 
-  // 楽曲スロット操作（編集モーダル用）
   const updateEditSongSlot = (idx, patch) => {
     setEditSongSlots((prev) =>
       prev.map((slot, i) => (i === idx ? { ...slot, ...patch } : slot))
@@ -652,7 +634,6 @@ const EventDetailPage = () => {
     });
   };
 
-  // エントリーチーム編集モーダルを開く
   const handleOpenEditTeamModal = (team) => {
     const details = Array.isArray(team.customSongDetails) ? team.customSongDetails : [];
     const findDetail = (priority) => details.find((d) => Number(d.priority) === priority) || null;
@@ -662,6 +643,7 @@ const EventDetailPage = () => {
       teamName: team.teamName || team.name || '',
       kana: team.kana || '',
       profileText: team.profileText || '',
+      photographer: team.photographer || '',
       remarks: team.remarks || '',
       members:
         Array.isArray(team.members) && team.members.length > 0
@@ -782,6 +764,7 @@ const EventDetailPage = () => {
         requestedSong2: s2,
         requestedSong3: s3,
         customSongDetails,
+        photographer: (editingTeam.photographer || '').trim(),
         remarks: (editingTeam.remarks || '').trim(),
         updatedAt: today
       });
@@ -893,6 +876,7 @@ const EventDetailPage = () => {
       createEmptySongSlot(),
       createEmptySongSlot()
     ]);
+    setPhotographer('');
     setRemarks('');
     setIsAddTeamModalOpen(true);
   };
@@ -966,6 +950,7 @@ const EventDetailPage = () => {
         requestedSong3: s3,
         customSongDetails,
         profileText: profileText.trim(),
+        photographer: photographer.trim(),
         remarks: remarks.trim(),
         venue: '', section: '', order: '',
         createdAt: today,
@@ -1059,7 +1044,6 @@ const EventDetailPage = () => {
         ← イベント一覧に戻る
       </button>
 
-      {/* --- ヘッダー領域 --- */}
       <div style={styles.headerRow}>
         <div style={styles.titleBlock}>
           <h1 style={styles.eventTitle}>{eventData.name || '無題のイベント'}</h1>
@@ -1090,7 +1074,6 @@ const EventDetailPage = () => {
         </button>
       </div>
 
-      {/* --- 発表順承認ステータス＆承認ボタンバー --- */}
       <div style={styles.approvalBanner}>
         <div style={styles.approvalStatusGroup}>
           <span
@@ -1134,7 +1117,6 @@ const EventDetailPage = () => {
         </div>
       </div>
 
-      {/* --- エントリー一覧カード --- */}
       <div style={styles.card}>
         <div style={styles.cardHeaderRow}>
           <div style={styles.entryCountHeader}>
@@ -1153,7 +1135,7 @@ const EventDetailPage = () => {
                 type="text"
                 value={teamSearchKeyword}
                 onChange={(e) => setTeamSearchKeyword(e.target.value)}
-                placeholder="チーム名・代表者・メンバー・曲で検索..."
+                placeholder="チーム名・代表者・撮影者・曲で検索..."
                 style={styles.listSearchInput}
               />
               {teamSearchKeyword && (
@@ -1251,21 +1233,22 @@ const EventDetailPage = () => {
                     style={styles.checkboxInput}
                   />
                 </th>
-                <th style={{ ...styles.th, width: '17%' }}>チーム名</th>
-                <th style={{ ...styles.th, width: '14%' }}>代表者名</th>
-                <th style={{ ...styles.th, width: '7%' }}>人数</th>
-                <th style={{ ...styles.th, width: '16%' }}>希望曲 (1/2/3)</th>
-                <th style={{ ...styles.th, width: '14%' }}>要望・備考</th>
+                <th style={{ ...styles.th, width: '16%' }}>チーム名</th>
+                <th style={{ ...styles.th, width: '12%' }}>代表者名</th>
+                <th style={{ ...styles.th, width: '6%' }}>人数</th>
+                <th style={{ ...styles.th, width: '15%' }}>希望曲 (1/2/3)</th>
+                <th style={{ ...styles.th, width: '11%' }}>撮影者</th>
+                <th style={{ ...styles.th, width: '12%' }}>要望・備考</th>
                 <th style={{ ...styles.th, width: '7%' }}>会場 / 部</th>
                 <th style={{ ...styles.th, width: '6%' }}>発表順</th>
-                <th style={{ ...styles.th, width: '8%' }}>登録日</th>
+                <th style={{ ...styles.th, width: '6%' }}>登録日</th>
                 <th style={{ ...styles.th, width: '6%' }}>操作</th>
               </tr>
             </thead>
             <tbody>
               {displayedTeams.length === 0 ? (
                 <tr>
-                  <td colSpan="10" style={styles.emptyTd}>
+                  <td colSpan="11" style={styles.emptyTd}>
                     {teams.length === 0
                       ? '現在登録されているエントリーチームはありません。'
                       : '検索条件に一致するエントリーチームはありません。'}
@@ -1330,6 +1313,7 @@ const EventDetailPage = () => {
                           2: {team.requestedSong2 || '-'} / 3: {team.requestedSong3 || '-'}
                         </span>
                       </td>
+                      <td style={styles.td}>{team.photographer || '-'}</td>
                       <td style={styles.td}>
                         {team.remarks || '-'}
                         {Array.isArray(team.customSongDetails) && team.customSongDetails.length > 0 && (
@@ -1408,7 +1392,6 @@ const EventDetailPage = () => {
                 </label>
               </div>
 
-              {/* メンバー編集セクション */}
               <div style={styles.memberSectionHeader}>
                 <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#1e293b' }}>
                   メンバー情報（現在 {editingTeam.members.length} / 15名）
@@ -1498,7 +1481,6 @@ const EventDetailPage = () => {
                 ))}
               </div>
 
-              {/* チームプロフィール編集 */}
               <label style={styles.label}>
                 チームプロフィール（最大150文字）
                 <textarea
@@ -1658,6 +1640,17 @@ const EventDetailPage = () => {
               })}
 
               <label style={styles.label}>
+                撮影者（任意）:
+                <input
+                  type="text"
+                  value={editingTeam.photographer || ''}
+                  onChange={(e) => setEditingTeam({ ...editingTeam, photographer: e.target.value })}
+                  placeholder="例: 山田 太郎"
+                  style={styles.input}
+                />
+              </label>
+
+              <label style={styles.label}>
                 要望・備考:
                 <textarea
                   value={editingTeam.remarks}
@@ -1759,7 +1752,6 @@ const EventDetailPage = () => {
                 </label>
               </div>
 
-              {/* メンバー編集セクション */}
               <div style={styles.memberSectionHeader}>
                 <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#1e293b' }}>
                   メンバー情報（最大15名）
@@ -2014,6 +2006,17 @@ const EventDetailPage = () => {
                   </div>
                 );
               })}
+
+              <label style={styles.label}>
+                撮影者（任意）:
+                <input
+                  type="text"
+                  value={photographer}
+                  onChange={(e) => setPhotographer(e.target.value)}
+                  placeholder="例: 山田 太郎"
+                  style={styles.input}
+                />
+              </label>
 
               <label style={styles.label}>
                 要望・備考（例: 午後は予定あり、〇〇チームと代表者が同じ 等）:
