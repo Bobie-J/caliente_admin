@@ -325,7 +325,7 @@ const InstructorsPage = () => {
           </label>
 
           <label style={styles.filterLabel}>
-            会員No:
+            ZIN No:
             <input
               type="text"
               name="memberNo"
@@ -359,7 +359,7 @@ const InstructorsPage = () => {
                 <th style={styles.th}>代表者名</th>
                 <th style={styles.th}>ふりがな</th>
                 <th style={styles.th}>Emailアドレス</th>
-                <th style={styles.th}>会員No</th>
+                <th style={styles.th}>ZIN No</th>
                 <th style={styles.th}>登録日</th>
               </tr>
             </thead>
@@ -469,7 +469,7 @@ const InstructorsPage = () => {
               </label>
 
               <label style={styles.label}>
-                会員No:
+                ZIN No:
                 <input
                   type="text"
                   name="memberNo"
@@ -590,7 +590,7 @@ const InstructorsPage = () => {
               </label>
 
               <label style={styles.label}>
-                会員No:
+                ZIN No:
                 <input
                   type="text"
                   name="memberNo"

@@ -323,7 +323,7 @@ const BillingPage = () => {
           repData.memberCount += 1;
           repData.detailedMembers.push({
             name: `${repName} (代表)`,
-            status: '会員 (会員No:' + leaderMemberNo + ')'
+            status: 'ZIN (ZIN No:' + leaderMemberNo + ')'
           });
         } else {
           repData.generalCount += 1;
@@ -352,7 +352,7 @@ const BillingPage = () => {
             repData.memberCount += 1;
             repData.detailedMembers.push({
               name: m.name || '名前なし',
-              status: '会員 (会員No:' + memberNo + ')'
+              status: 'ZIN (ZIN No:' + memberNo + ')'
             });
           } else {
             repData.generalCount += 1;
@@ -831,7 +831,7 @@ const BillingPage = () => {
                   <th style={styles.th}>代表者名 / メールアドレス</th>
                   <th style={styles.th}>エントリーチーム</th>
                   <th style={styles.th}>チーム数</th>
-                  <th style={styles.th}>会員参加人数</th>
+                  <th style={styles.th}>ZIN参加人数</th>
                   <th style={styles.th}>一般参加人数</th>
                   <th style={styles.th}>18歳以下人数</th>
                 </tr>
@@ -868,7 +868,7 @@ const BillingPage = () => {
                                   <strong>・{m.name}</strong>：
                                   <span
                                     style={{
-                                      color: m.status.includes('会員') ? '#2563eb' : m.status.includes('18歳以下') ? '#b45309' : '#475569',
+                                      color: m.status.includes('ZIN') ? '#2563eb' : m.status.includes('18歳以下') ? '#b45309' : '#475569',
                                       fontWeight: 'bold'
                                     }}
                                   >
@@ -927,7 +927,7 @@ const BillingPage = () => {
                 />
               </div>
               <div style={styles.configField}>
-                <label style={styles.label}>会員参加費 (1人)</label>
+                <label style={styles.label}>ZIN参加費 (1人)</label>
                 <input
                   type="number"
                   value={pricingConfig.memberFee}
@@ -936,7 +936,7 @@ const BillingPage = () => {
                 />
               </div>
               <div style={styles.configField}>
-                <label style={styles.label}>18歳以下 (会員費より安い場合自動適用)</label>
+                <label style={styles.label}>18歳以下 (ZIN費より安い場合自動適用)</label>
                 <input
                   type="number"
                   value={pricingConfig.under18Fee}
@@ -988,7 +988,7 @@ const BillingPage = () => {
                   <th style={{ ...styles.th, width: '50px', textAlign: 'center' }}></th>
                   <th style={styles.th}>代表者名 / メールアドレス</th>
                   <th style={styles.th}>チーム数</th>
-                  <th style={styles.th}>内訳 (エントリー / 会員 / 一般 / 18歳以下)</th>
+                  <th style={styles.th}>内訳 (エントリー / ZIN / 一般 / 18歳以下)</th>
                   <th style={{ ...styles.th, textAlign: 'right' }}>合計請求金額</th>
                   <th style={{ ...styles.th, textAlign: 'center', width: '140px' }}>明細書確認</th>
                 </tr>

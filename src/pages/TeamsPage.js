@@ -476,7 +476,7 @@ const TeamsPage = () => {
                       />
                     </label>
                     <label style={styles.label}>
-                      会員No
+                      ZIN No
                       <input
                         type="text"
                         value={member.memberNo}
@@ -733,7 +733,7 @@ const TeamsPage = () => {
                         />
                       </label>
                       <label style={styles.label}>
-                        会員No
+                        ZIN No
                         <input
                           type="text"
                           value={m.memberNo || ''}

@@ -307,7 +307,7 @@ const EventsPage = () => {
               type="text"
               value={memberKeyword}
               onChange={(e) => setMemberKeyword(e.target.value)}
-              placeholder="メンバー名・フリガナ・会員No"
+              placeholder="メンバー名・フリガナ・ZIN No"
               style={styles.searchInput}
             />
           </div>

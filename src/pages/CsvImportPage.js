@@ -40,7 +40,7 @@ const CsvImportPage = () => {
           else if (h.includes('代表者名') || h.includes('name') || h.includes('氏名')) row.name = val;
           else if (h.includes('フリガナ') || h.includes('kana') || h.includes('ふりがな')) row.kana = val;
           else if (h.includes('email') || h.includes('メール') || h.includes('アドレス')) row.email = val;
-          else if (h.includes('会員') || h.includes('no') || h.includes('memberno')) row.memberNo = val;
+          else if (h.includes('ZIN') || h.includes('no') || h.includes('memberno')) row.memberNo = val;
         } else if (type === 'song') {
           if (h.includes('zin') || h.includes('mm') || h.includes('zinormm')) row.zinOrMm = val;
           else if (h.includes('disc') || h.includes('ディスク')) row.discNo = val;
@@ -158,7 +158,7 @@ const CsvImportPage = () => {
       <div style={styles.card}>
         <h2 style={styles.sectionTitle}>1. 代表者情報のインポート</h2>
         <p style={styles.desc}>
-          対象項目: <code>LID</code>, <code>代表者名</code>, <code>代表者フリガナ</code>, <code>Emailアドレス</code>, <code>会員No</code>
+          対象項目: <code>LID</code>, <code>代表者名</code>, <code>代表者フリガナ</code>, <code>Emailアドレス</code>, <code>ZIN No</code>
         </p>
 
         <div style={styles.fileInputBox}>
@@ -177,7 +177,7 @@ const CsvImportPage = () => {
                     <th style={styles.th}>代表者名</th>
                     <th style={styles.th}>フリガナ</th>
                     <th style={styles.th}>Email</th>
-                    <th style={styles.th}>会員No</th>
+                    <th style={styles.th}>ZIN No</th>
                   </tr>
                 </thead>
                 <tbody>

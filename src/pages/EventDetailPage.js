@@ -31,102 +31,67 @@ const PREFECTURES = [
   '熊本県', '大分県', '宮崎県', '鹿児島県', '沖縄県', 'その他'
 ];
 
+const parseLocalDate = (dateStr) => {
+  if (!dateStr) return null;
+  const s = String(dateStr).trim();
+  const match = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (match) {
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  const parsed = new Date(s);
+  if (Number.isNaN(parsed.getTime())) return null;
+  parsed.setHours(0, 0, 0, 0);
+  return parsed;
+};
+
+const calcAgeOnDate = (birthDateStr, referenceDateStr) => {
+  const birth = parseLocalDate(birthDateStr);
+  if (!birth) return null;
+  const refDate = parseLocalDate(referenceDateStr) || (() => {
+    const t = new Date();
+    t.setHours(0, 0, 0, 0);
+    return t;
+  })();
+
+  let age = refDate.getFullYear() - birth.getFullYear();
+  const monthDiff = refDate.getMonth() - birth.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && refDate.getDate() < birth.getDate())) {
+    age -= 1;
+  }
+  return age;
+};
+
 const createEmptyMember = () => ({
+  memberNo: '',
   name: '',
   kana: '',
-  memberNo: '',
   isUnder18: false,
   birthDate: '',
   guardianName: ''
 });
 
-const createEmptySongSlot = (initialTitle = '', customDetail = null, allSongs = []) => {
-  if (customDetail) {
-    return {
-      mode: 'custom',
-      searchKeyword: '',
-      selectedTitle: '',
-      customTitle: customDetail.title || initialTitle || '',
-      customGenre: customDetail.genre || '',
-      customDuration: customDetail.duration || ''
-    };
-  }
-
-  const trimmed = (initialTitle || '').trim();
-  const isRegistered = trimmed && allSongs.some((s) => s.title === trimmed);
-
-  if (trimmed && !isRegistered) {
-    return {
-      mode: 'custom',
-      searchKeyword: '',
-      selectedTitle: '',
-      customTitle: trimmed,
-      customGenre: '',
-      customDuration: ''
-    };
-  }
-
-  return {
-    mode: 'select',
-    searchKeyword: '',
-    selectedTitle: isRegistered ? trimmed : '',
-    customTitle: '',
-    customGenre: '',
-    customDuration: ''
-  };
+const createMembersByCount = (count) => {
+  const safeCount = Math.max(1, Number(count) || 1);
+  return Array.from({ length: safeCount }, () => createEmptyMember());
 };
 
-const normalizeForMatch = (str = '') => {
-  const katakanaToHiragana = str.replace(/[\u30a1-\u30f6]/g, (ch) =>
-    String.fromCharCode(ch.charCodeAt(0) - 0x60)
-  );
-  return katakanaToHiragana
-    .toLowerCase()
-    .replace(/[\s ・\-_／/()（）【】「」『』.,!！?？&＆'’"“”]/g, '');
+const getEventMemberLimits = (ev) => {
+  const minRaw = Number(ev?.minMembers);
+  const maxRaw = Number(ev?.maxMembers);
+  const minMembers = Number.isFinite(minRaw) && minRaw >= 0 ? Math.floor(minRaw) : 1;
+  const maxMembers =
+    Number.isFinite(maxRaw) && maxRaw >= minMembers ? Math.floor(maxRaw) : 15;
+  return { minMembers, maxMembers };
 };
 
-const getBigrams = (str) => {
-  if (str.length < 2) return new Set(str ? [str] : []);
-  const set = new Set();
-  for (let i = 0; i < str.length - 1; i++) {
-    set.add(str.slice(i, i + 2));
-  }
-  return set;
-};
+const createEmptySongInput = () => ({
+  cdType: '',
+  discNo: '',
+  title: '',
+  genre: ''
+});
 
-const calcSimilarity = (a, b) => {
-  const na = normalizeForMatch(a);
-  const nb = normalizeForMatch(b);
-  if (!na || !nb) return 0;
-  if (na === nb) return 1;
-  if (nb.includes(na) || na.includes(nb)) {
-    return (Math.min(na.length, nb.length) / Math.max(na.length, nb.length)) * 0.9 + 0.1;
-  }
-
-  const setA = getBigrams(na);
-  const setB = getBigrams(nb);
-  let intersection = 0;
-  setA.forEach((bg) => {
-    if (setB.has(bg)) intersection += 1;
-  });
-  const union = setA.size + setB.size - intersection;
-  return union === 0 ? 0 : intersection / union;
-};
-
-const findSimilarSongs = (inputTitle, allSongs, limit = 3) => {
-  const trimmed = (inputTitle || '').trim();
-  if (trimmed.length < 2) return [];
-
-  return allSongs
-    .map((song) => ({
-      song,
-      score: calcSimilarity(trimmed, song.title || '')
-    }))
-    .filter((item) => item.score >= 0.28)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map((item) => item.song);
-};
+const normalizeTeamName = (name = '') => String(name).trim().toLowerCase();
 
 const getTeamOrderNumber = (team) => {
   const raw =
@@ -139,6 +104,72 @@ const getTeamOrderNumber = (team) => {
   const num = Number(raw);
   return Number.isFinite(num) && num > 0 ? num : null;
 };
+
+function SongInputBlock({ label, value, onChange }) {
+  return (
+    <div style={styles.songSelectGroup}>
+      <div style={styles.songCardHeader}>
+        <label style={styles.labelRow}>
+          <span>{label}</span>
+          <span style={styles.required}>*</span>
+        </label>
+      </div>
+
+      <div style={styles.rowInputs}>
+        <div style={{ ...styles.searchField, flex: '0 1 130px' }}>
+          <span style={styles.searchLabel}>CD *</span>
+          <select
+            value={value.cdType}
+            onChange={(e) => onChange({ ...value, cdType: e.target.value })}
+            required
+            style={styles.input}
+          >
+            <option value="">-- 選択 --</option>
+            <option value="ZIN">ZIN</option>
+            <option value="MM">MM</option>
+            <option value="その他">その他</option>
+          </select>
+        </div>
+
+        <div style={{ ...styles.searchField, flex: '0 1 140px' }}>
+          <span style={styles.searchLabel}>CDのNo *</span>
+          <input
+            type="text"
+            value={value.discNo}
+            onChange={(e) => onChange({ ...value, discNo: e.target.value })}
+            placeholder="例: 112"
+            required
+            style={styles.input}
+          />
+        </div>
+
+        <div style={{ ...styles.searchField, flex: '1 1 200px' }}>
+          <span style={styles.searchLabel}>希望楽曲名 *</span>
+          <input
+            type="text"
+            value={value.title}
+            onChange={(e) => onChange({ ...value, title: e.target.value })}
+            placeholder="曲名を入力してください"
+            required
+            style={styles.input}
+          />
+        </div>
+
+        <div style={{ ...styles.searchField, flex: '1 1 160px' }}>
+          <span style={styles.searchLabel}>ジャンル *</span>
+          <input
+            type="text"
+            value={value.genre}
+            onChange={(e) => onChange({ ...value, genre: e.target.value })}
+            placeholder="例: Salsa, Reggaeton"
+            required
+            style={styles.input}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const EventDetailPage = () => {
   const { eventId } = useParams();
@@ -162,6 +193,7 @@ const EventDetailPage = () => {
 
   const [isAddTeamModalOpen, setIsAddTeamModalOpen] = useState(false);
   const [instructors, setInstructors] = useState([]);
+  // 将来的に選択式へ戻す可能性があるため songs 取得・保持は継続
   const [songs, setSongs] = useState([]);
   const [instructorTemplates, setInstructorTemplates] = useState([]);
 
@@ -175,21 +207,17 @@ const EventDetailPage = () => {
   const [profileText, setProfileText] = useState('');
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
 
-  const [songSlots, setSongSlots] = useState([
-    createEmptySongSlot(),
-    createEmptySongSlot(),
-    createEmptySongSlot()
-  ]);
+  const [song1, setSong1] = useState(createEmptySongInput());
+  const [song2, setSong2] = useState(createEmptySongInput());
+  const [song3, setSong3] = useState(createEmptySongInput());
   const [photographer, setPhotographer] = useState('');
   const [remarks, setRemarks] = useState('');
   const [submittingTeam, setSubmittingTeam] = useState(false);
 
   const [editingTeam, setEditingTeam] = useState(null);
-  const [editSongSlots, setEditSongSlots] = useState([
-    createEmptySongSlot(),
-    createEmptySongSlot(),
-    createEmptySongSlot()
-  ]);
+  const [editSong1, setEditSong1] = useState(createEmptySongInput());
+  const [editSong2, setEditSong2] = useState(createEmptySongInput());
+  const [editSong3, setEditSong3] = useState(createEmptySongInput());
   const [savingEditTeam, setSavingEditTeam] = useState(false);
 
   const summaryPageUrl = `https://www.zumbafc.com/events/${eventId}/order-summary`;
@@ -249,6 +277,10 @@ const EventDetailPage = () => {
     };
     fetchTemplates();
   }, [selectedLid]);
+
+  const { minMembers, maxMembers } = getEventMemberLimits(eventData);
+  const eventDateStr = eventData?.eventDate || eventData?.date || '';
+  const selectedLeaderObj = instructors.find((i) => (i.lid || i.id) === selectedLid);
 
   const eligibleInstructors = instructors.filter((inst) =>
     ['ZES', 'JAMMER'].includes(inst.role)
@@ -501,33 +533,55 @@ const EventDetailPage = () => {
     }
   };
 
+  const clearTeamAndMembers = () => {
+    setSelectedTemplateId('');
+    setTeamName('');
+    setTeamKana('');
+    setProfileText('');
+    setMembers(createMembersByCount(minMembers));
+  };
+
   const handleSelectTemplate = (e) => {
     const tId = e.target.value;
-    setSelectedTemplateId(tId);
     if (!tId) {
-      setTeamName('');
-      setTeamKana('');
-      setMembers([createEmptyMember()]);
-      setProfileText('');
+      clearTeamAndMembers();
       return;
     }
+
+    setSelectedTemplateId(tId);
     const targetT = instructorTemplates.find((t) => t.id === tId);
-    if (targetT) {
-      setTeamName(targetT.teamName || targetT.name || '');
-      setTeamKana(targetT.kana || '');
-      setMembers(
-        targetT.members && targetT.members.length > 0
-          ? targetT.members.map((m) => ({
-              name: m.name || '',
-              kana: m.kana || '',
-              memberNo: m.memberNo || '',
-              isUnder18: Boolean(m.isUnder18),
-              birthDate: m.birthDate || '',
-              guardianName: m.guardianName || ''
-            }))
-          : [createEmptyMember()]
-      );
-      setProfileText(targetT.profileText || '');
+    if (!targetT) return;
+
+    setTeamName(targetT.teamName || targetT.name || '');
+    setTeamKana(targetT.kana || '');
+    setProfileText(String(targetT.profileText || '').slice(0, 150));
+
+    if (Array.isArray(targetT.members) && targetT.members.length > 0) {
+      const mappedMembers = targetT.members.map((m) => ({
+        memberNo: m.memberNo || '',
+        name: m.name || '',
+        kana: m.kana || '',
+        isUnder18: Boolean(m.isUnder18),
+        birthDate: m.birthDate || '',
+        guardianName: m.guardianName || ''
+      }));
+
+      if (mappedMembers.length > maxMembers) {
+        const overCount = mappedMembers.length - maxMembers;
+        alert(`人数がオーバーしています。${overCount}名、登録を解除してください。`);
+      }
+
+      if (mappedMembers.length < minMembers) {
+        const padCount = minMembers - mappedMembers.length;
+        setMembers([
+          ...mappedMembers,
+          ...Array.from({ length: padCount }, () => createEmptyMember())
+        ]);
+      } else {
+        setMembers(mappedMembers);
+      }
+    } else {
+      setMembers(createMembersByCount(minMembers));
     }
   };
 
@@ -542,127 +596,60 @@ const EventDetailPage = () => {
   };
 
   const handleAddMemberRow = () => {
-    if (members.length >= 15) return alert('メンバーは最大15名までです。');
-    setMembers([...members, createEmptyMember()]);
+    if (members.length >= maxMembers) return;
+    setMembers((prev) => [...prev, createEmptyMember()]);
   };
 
   const handleRemoveMemberRow = (index) => {
-    if (members.length <= 1) return alert('最低1名のメンバーが必要です。');
-    setMembers(members.filter((_, idx) => idx !== index));
-  };
-
-  const updateSongSlot = (idx, patch) => {
-    setSongSlots((prev) =>
-      prev.map((slot, i) => (i === idx ? { ...slot, ...patch } : slot))
-    );
-  };
-
-  const handleSwitchToCustom = (idx) => {
-    const currentSlot = songSlots[idx];
-    const initialTitle = currentSlot.customTitle || currentSlot.searchKeyword || '';
-    updateSongSlot(idx, {
-      mode: 'custom',
-      selectedTitle: '',
-      customTitle: initialTitle
-    });
-  };
-
-  const handleSwitchToSelect = (idx, prefillSearch = '') => {
-    updateSongSlot(idx, {
-      mode: 'select',
-      searchKeyword: prefillSearch,
-      selectedTitle: '',
-      customTitle: '',
-      customGenre: '',
-      customDuration: ''
-    });
-  };
-
-  const handlePickSuggestionSong = (idx, songObj) => {
-    updateSongSlot(idx, {
-      mode: 'select',
-      searchKeyword: songObj.title || '',
-      selectedTitle: songObj.title || '',
-      customTitle: '',
-      customGenre: '',
-      customDuration: ''
-    });
-  };
-
-  const getResolvedSongValue = (slot) => {
-    if (slot.mode === 'custom') {
-      return (slot.customTitle || '').trim();
-    }
-    return (slot.selectedTitle || '').trim();
-  };
-
-  const updateEditSongSlot = (idx, patch) => {
-    setEditSongSlots((prev) =>
-      prev.map((slot, i) => (i === idx ? { ...slot, ...patch } : slot))
-    );
-  };
-
-  const handleEditSwitchToCustom = (idx) => {
-    const currentSlot = editSongSlots[idx];
-    const initialTitle = currentSlot.customTitle || currentSlot.searchKeyword || currentSlot.selectedTitle || '';
-    updateEditSongSlot(idx, {
-      mode: 'custom',
-      selectedTitle: '',
-      customTitle: initialTitle
-    });
-  };
-
-  const handleEditSwitchToSelect = (idx, prefillSearch = '') => {
-    updateEditSongSlot(idx, {
-      mode: 'select',
-      searchKeyword: prefillSearch,
-      selectedTitle: '',
-      customTitle: '',
-      customGenre: '',
-      customDuration: ''
-    });
-  };
-
-  const handleEditPickSuggestionSong = (idx, songObj) => {
-    updateEditSongSlot(idx, {
-      mode: 'select',
-      searchKeyword: songObj.title || '',
-      selectedTitle: songObj.title || '',
-      customTitle: '',
-      customGenre: '',
-      customDuration: ''
-    });
+    if (members.length <= Math.max(1, minMembers)) return;
+    setMembers((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const handleOpenEditTeamModal = (team) => {
     const details = Array.isArray(team.customSongDetails) ? team.customSongDetails : [];
     const findDetail = (priority) => details.find((d) => Number(d.priority) === priority) || null;
+    const d1 = findDetail(1);
+    const d2 = findDetail(2);
+    const d3 = findDetail(3);
 
     setEditingTeam({
       ...team,
       teamName: team.teamName || team.name || '',
       kana: team.kana || '',
-      profileText: team.profileText || '',
+      profileText: String(team.profileText || '').slice(0, 150),
       photographer: team.photographer || '',
       remarks: team.remarks || '',
       members:
         Array.isArray(team.members) && team.members.length > 0
           ? team.members.map((m) => ({
+              memberNo: m.memberNo || '',
               name: m.name || '',
               kana: m.kana || '',
-              memberNo: m.memberNo || '',
               isUnder18: Boolean(m.isUnder18),
               birthDate: m.birthDate || '',
               guardianName: m.guardianName || ''
             }))
-          : [createEmptyMember()]
+          : createMembersByCount(minMembers)
     });
 
-    setEditSongSlots([
-      createEmptySongSlot(team.requestedSong1 || '', findDetail(1), songs),
-      createEmptySongSlot(team.requestedSong2 || '', findDetail(2), songs),
-      createEmptySongSlot(team.requestedSong3 || '', findDetail(3), songs)
-    ]);
+    setEditSong1({
+      cdType: d1?.cdType || team.requestedSong1CdType || '',
+      discNo: d1?.discNo || team.requestedSong1DiscNo || '',
+      title: d1?.title || team.requestedSong1 || '',
+      genre: d1?.genre || team.requestedSong1Genre || ''
+    });
+    setEditSong2({
+      cdType: d2?.cdType || team.requestedSong2CdType || '',
+      discNo: d2?.discNo || team.requestedSong2DiscNo || '',
+      title: d2?.title || team.requestedSong2 || '',
+      genre: d2?.genre || team.requestedSong2Genre || ''
+    });
+    setEditSong3({
+      cdType: d3?.cdType || team.requestedSong3CdType || '',
+      discNo: d3?.discNo || team.requestedSong3DiscNo || '',
+      title: d3?.title || team.requestedSong3 || '',
+      genre: d3?.genre || team.requestedSong3Genre || ''
+    });
   };
 
   const handleEditTeamMemberChange = (index, field, value) => {
@@ -680,7 +667,7 @@ const EventDetailPage = () => {
 
   const handleAddEditTeamMember = () => {
     if (!editingTeam) return;
-    if (editingTeam.members.length >= 15) return alert('メンバーは最大15名までです。');
+    if (editingTeam.members.length >= maxMembers) return;
     setEditingTeam({
       ...editingTeam,
       members: [...editingTeam.members, createEmptyMember()]
@@ -689,7 +676,7 @@ const EventDetailPage = () => {
 
   const handleRemoveEditTeamMember = (index) => {
     if (!editingTeam) return;
-    if (editingTeam.members.length <= 1) return alert('最低1名のメンバーが必要です。');
+    if (editingTeam.members.length <= Math.max(1, minMembers)) return;
     setEditingTeam({
       ...editingTeam,
       members: editingTeam.members.filter((_, idx) => idx !== index)
@@ -699,71 +686,119 @@ const EventDetailPage = () => {
   const handleSaveEditedTeam = async (e) => {
     e.preventDefault();
     if (!editingTeam) return;
-    if (!(editingTeam.teamName || '').trim()) return alert('チーム名を入力してください。');
+    const trimmedTeamName = (editingTeam.teamName || '').trim();
+    if (!trimmedTeamName) return alert('チーム名を入力してください。');
     if ((editingTeam.profileText || '').length > 150) {
-      return alert('チームプロフィールは150文字以内で入力してください。');
+      return alert('チーム紹介・PR文は150文字以内で入力してください。');
     }
 
-    for (let i = 0; i < editingTeam.members.length; i++) {
-      const m = editingTeam.members[i];
-      if (!m.name.trim()) return alert(`${i + 1}人目のメンバー名を入力してください。`);
-      if (m.isUnder18 && !(m.birthDate || '').trim()) {
-        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、生年月日を入力してください。`);
+    const validMembers = editingTeam.members.filter((m) => (m.name || '').trim());
+    if (validMembers.length < minMembers) {
+      return alert(
+        `代表者を除くメンバーは最低${minMembers}名以上の入力が必要です（現在 ${validMembers.length}名）。`
+      );
+    }
+    if (validMembers.length > maxMembers) {
+      const overCount = validMembers.length - maxMembers;
+      return alert(`人数がオーバーしています。${overCount}名、登録を解除してください。`);
+    }
+
+    for (let i = 0; i < validMembers.length; i++) {
+      const m = validMembers[i];
+      if (m.isUnder18) {
+        if (!m.birthDate) {
+          return alert(
+            `メンバー ${i + 2}（${m.name}）は18歳以下にチェックが入っているため、生年月日を入力してください。`
+          );
+        }
+        const ageOnEvent = calcAgeOnDate(m.birthDate, eventDateStr);
+        if (ageOnEvent === null) {
+          return alert(`メンバー ${i + 2}（${m.name}）の生年月日を正しく入力してください。`);
+        }
+        if (ageOnEvent > 18) {
+          return alert(
+            `メンバー ${i + 2}（${m.name}）はイベント当日（${eventDateStr || '開催日'}）時点で満${ageOnEvent}歳となるため、18歳以下の対象外です。`
+          );
+        }
+        if (!(m.guardianName || '').trim()) {
+          return alert(
+            `メンバー ${i + 2}（${m.name}）について、JWI HPでチームメンバー登録をした、またはこれからする保護者のお名前をご入力ください。`
+          );
+        }
       }
-      if (m.isUnder18 && !(m.guardianName || '').trim()) {
-        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、保護者名を入力してください。`);
+    }
+
+    const songEntries = [
+      { priority: 1, ...editSong1 },
+      { priority: 2, ...editSong2 },
+      { priority: 3, ...editSong3 }
+    ];
+
+    for (const s of songEntries) {
+      if (!s.cdType.trim() || !s.discNo.trim() || !s.title.trim() || !s.genre.trim()) {
+        return alert(
+          `第${s.priority}希望曲の「CD」「CDのNo」「希望楽曲名」「ジャンル」をすべて入力してください。`
+        );
       }
     }
 
-    const s1 = getResolvedSongValue(editSongSlots[0]);
-    const s2 = getResolvedSongValue(editSongSlots[1]);
-    const s3 = getResolvedSongValue(editSongSlots[2]);
+    const finalSong1 = editSong1.title.trim();
+    const finalSong2 = editSong2.title.trim();
+    const finalSong3 = editSong3.title.trim();
 
-    if (!s1 || !s2 || !s3) {
-      return alert('第1希望〜第3希望の楽曲をすべて選択（または自由入力）してください。');
-    }
-    if (s1 === s2 || s1 === s3 || s2 === s3) {
-      return alert('同じ曲を重複して選択することはできません。');
+    if (new Set([finalSong1, finalSong2, finalSong3]).size < 3) {
+      return alert('第1希望曲・第2希望曲・第3希望曲には、3曲とも異なる楽曲を指定してください。');
     }
 
     try {
       setSavingEditTeam(true);
       const today = new Date().toISOString().split('T')[0];
 
-      const formattedMembers = editingTeam.members.map((m) => ({
-        name: m.name.trim(),
-        kana: (m.kana || '').trim(),
-        memberNo: (m.memberNo || '').trim(),
-        isUnder18: Boolean(m.isUnder18),
-        birthDate: m.isUnder18 ? (m.birthDate || '').trim() : '',
-        guardianName: m.isUnder18 ? (m.guardianName || '').trim() : ''
-      }));
+      const formattedMembers = validMembers.map((m) => {
+        const ageOnEvent = m.isUnder18 ? calcAgeOnDate(m.birthDate, eventDateStr) : null;
+        return {
+          memberNo: (m.memberNo || '').trim(),
+          name: m.name.trim(),
+          kana: (m.kana || '').trim(),
+          isUnder18: Boolean(m.isUnder18),
+          birthDate: m.isUnder18 ? m.birthDate : '',
+          guardianName: m.isUnder18 ? (m.guardianName || '').trim() : '',
+          ageOnEventDate: ageOnEvent
+        };
+      });
 
       const hasUnder18 = formattedMembers.some((m) => m.isUnder18);
-      const customSongDetails = editSongSlots
-        .map((slot, index) => {
-          if (slot.mode !== 'custom') return null;
-          return {
-            priority: index + 1,
-            title: (slot.customTitle || '').trim(),
-            genre: (slot.customGenre || '').trim(),
-            duration: (slot.customDuration || '').trim()
-          };
-        })
-        .filter(Boolean);
+      const customSongDetails = songEntries.map((s) => ({
+        priority: s.priority,
+        cdType: s.cdType.trim(),
+        discNo: s.discNo.trim(),
+        title: s.title.trim(),
+        genre: s.genre.trim()
+      }));
 
       const teamDocRef = doc(db, 'events', eventId, 'teams', editingTeam.id);
       await updateDoc(teamDocRef, {
-        teamName: editingTeam.teamName.trim(),
+        teamName: trimmedTeamName,
+        name: trimmedTeamName,
         kana: (editingTeam.kana || '').trim(),
+        profileText: (editingTeam.profileText || '').trim().slice(0, 150),
         members: formattedMembers,
         memberCount: formattedMembers.length,
         hasUnder18,
-        profileText: (editingTeam.profileText || '').trim(),
-        requestedSong1: s1,
-        requestedSong2: s2,
-        requestedSong3: s3,
+        requestedSong1: finalSong1,
+        requestedSong2: finalSong2,
+        requestedSong3: finalSong3,
+        requestedSong1Genre: editSong1.genre.trim(),
+        requestedSong2Genre: editSong2.genre.trim(),
+        requestedSong3Genre: editSong3.genre.trim(),
+        requestedSong1CdType: editSong1.cdType.trim(),
+        requestedSong2CdType: editSong2.cdType.trim(),
+        requestedSong3CdType: editSong3.cdType.trim(),
+        requestedSong1DiscNo: editSong1.discNo.trim(),
+        requestedSong2DiscNo: editSong2.discNo.trim(),
+        requestedSong3DiscNo: editSong3.discNo.trim(),
         customSongDetails,
+        selectedSong: finalSong1,
         photographer: (editingTeam.photographer || '').trim(),
         remarks: (editingTeam.remarks || '').trim(),
         updatedAt: today
@@ -868,14 +903,12 @@ const EventDetailPage = () => {
     setSelectedTemplateId('');
     setTeamName('');
     setTeamKana('');
-    setMembers([createEmptyMember()]);
+    setMembers(createMembersByCount(minMembers));
     setProfileText('');
     setSaveAsTemplate(false);
-    setSongSlots([
-      createEmptySongSlot(),
-      createEmptySongSlot(),
-      createEmptySongSlot()
-    ]);
+    setSong1(createEmptySongInput());
+    setSong2(createEmptySongInput());
+    setSong3(createEmptySongInput());
     setPhotographer('');
     setRemarks('');
     setIsAddTeamModalOpen(true);
@@ -884,75 +917,144 @@ const EventDetailPage = () => {
   const handleAdminAddTeam = async (e) => {
     e.preventDefault();
     if (!selectedLid) return alert('代表者を選択してください。');
-    if (!teamName.trim()) return alert('チーム名を入力してください。');
+    const trimmedTeamName = teamName.trim();
+    if (!trimmedTeamName) return alert('チーム名を入力してください。');
+    if (profileText.length > 150) {
+      return alert('チーム紹介・PR文は150文字以内で入力してください。');
+    }
 
-    for (let i = 0; i < members.length; i++) {
-      const m = members[i];
-      if (!m.name.trim()) return alert(`${i + 1}人目のメンバー名を入力してください。`);
-      if (m.isUnder18 && !(m.birthDate || '').trim()) {
-        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、生年月日を入力してください。`);
-      }
-      if (m.isUnder18 && !(m.guardianName || '').trim()) {
-        return alert(`${i + 1}人目（${m.name}）は18歳以下のため、保護者名を入力してください。`);
+    const validMembers = members.filter((m) => (m.name || '').trim());
+    if (validMembers.length < minMembers) {
+      return alert(
+        `代表者を除くメンバーは最低${minMembers}名以上の入力が必要です（現在 ${validMembers.length}名）。`
+      );
+    }
+    if (validMembers.length > maxMembers) {
+      const overCount = validMembers.length - maxMembers;
+      return alert(`人数がオーバーしています。${overCount}名、登録を解除してください。`);
+    }
+
+    for (let i = 0; i < validMembers.length; i++) {
+      const m = validMembers[i];
+      if (m.isUnder18) {
+        if (!m.birthDate) {
+          return alert(
+            `メンバー ${i + 2}（${m.name}）は18歳以下にチェックが入っているため、生年月日を入力してください。`
+          );
+        }
+        const ageOnEvent = calcAgeOnDate(m.birthDate, eventDateStr);
+        if (ageOnEvent === null) {
+          return alert(`メンバー ${i + 2}（${m.name}）の生年月日を正しく入力してください。`);
+        }
+        if (ageOnEvent > 18) {
+          return alert(
+            `メンバー ${i + 2}（${m.name}）はイベント当日（${eventDateStr || '開催日'}）時点で満${ageOnEvent}歳となるため、18歳以下の対象外です。`
+          );
+        }
+        if (!(m.guardianName || '').trim()) {
+          return alert(
+            `メンバー ${i + 2}（${m.name}）について、JWI HPでチームメンバー登録をした、またはこれからする保護者のお名前をご入力ください。`
+          );
+        }
       }
     }
 
-    const s1 = getResolvedSongValue(songSlots[0]);
-    const s2 = getResolvedSongValue(songSlots[1]);
-    const s3 = getResolvedSongValue(songSlots[2]);
+    const songEntries = [
+      { priority: 1, ...song1 },
+      { priority: 2, ...song2 },
+      { priority: 3, ...song3 }
+    ];
 
-    if (!s1 || !s2 || !s3) {
-      return alert('第1希望〜第3希望の楽曲をすべて選択（または自由入力）してください。');
+    for (const s of songEntries) {
+      if (!s.cdType.trim() || !s.discNo.trim() || !s.title.trim() || !s.genre.trim()) {
+        return alert(
+          `第${s.priority}希望曲の「CD」「CDのNo」「希望楽曲名」「ジャンル」をすべて入力してください。`
+        );
+      }
     }
-    if (s1 === s2 || s1 === s3 || s2 === s3) {
-      return alert('同じ曲を重複して選択することはできません。');
+
+    const finalSong1 = song1.title.trim();
+    const finalSong2 = song2.title.trim();
+    const finalSong3 = song3.title.trim();
+
+    if (new Set([finalSong1, finalSong2, finalSong3]).size < 3) {
+      return alert('第1希望曲・第2希望曲・第3希望曲には、3曲とも異なる楽曲を指定してください。');
     }
 
     try {
       setSubmittingTeam(true);
+
+      const targetNormName = normalizeTeamName(trimmedTeamName);
+      const isDuplicateTeam = teams.some((t) => {
+        const existingName = t.teamName || t.name || '';
+        return normalizeTeamName(existingName) === targetNormName;
+      });
+
+      if (isDuplicateTeam) {
+        return alert(
+          `「${trimmedTeamName}」はこのイベントにすでにエントリー済みです。同じチームでの重複エントリーはできません。`
+        );
+      }
+
       const today = new Date().toISOString().split('T')[0];
       const leaderObj = instructors.find((i) => (i.lid || i.id) === selectedLid);
 
-      const formattedMembers = members.map((m) => ({
-        name: m.name.trim(),
-        kana: (m.kana || '').trim(),
-        memberNo: (m.memberNo || '').trim(),
-        isUnder18: Boolean(m.isUnder18),
-        birthDate: m.isUnder18 ? (m.birthDate || '').trim() : '',
-        guardianName: m.isUnder18 ? (m.guardianName || '').trim() : ''
-      }));
+      const formattedMembers = validMembers.map((m) => {
+        const ageOnEvent = m.isUnder18 ? calcAgeOnDate(m.birthDate, eventDateStr) : null;
+        return {
+          memberNo: (m.memberNo || '').trim(),
+          name: m.name.trim(),
+          kana: (m.kana || '').trim(),
+          isUnder18: Boolean(m.isUnder18),
+          birthDate: m.isUnder18 ? m.birthDate : '',
+          guardianName: m.isUnder18 ? (m.guardianName || '').trim() : '',
+          ageOnEventDate: ageOnEvent
+        };
+      });
 
       const hasUnder18 = formattedMembers.some((m) => m.isUnder18);
 
-      const customSongDetails = songSlots
-        .map((slot, index) => {
-          if (slot.mode !== 'custom') return null;
-          return {
-            priority: index + 1,
-            title: (slot.customTitle || '').trim(),
-            genre: (slot.customGenre || '').trim(),
-            duration: (slot.customDuration || '').trim()
-          };
-        })
-        .filter(Boolean);
+      const customSongDetails = songEntries.map((s) => ({
+        priority: s.priority,
+        cdType: s.cdType.trim(),
+        discNo: s.discNo.trim(),
+        title: s.title.trim(),
+        genre: s.genre.trim()
+      }));
 
       const teamPayload = {
-        teamName: teamName.trim(),
-        kana: teamKana.trim(),
+        eventId,
         leaderLid: selectedLid,
         leaderName: leaderObj?.name || '',
+        leaderKana: leaderObj?.kana || '',
+        leaderMemberNo: leaderObj?.memberNo || leaderObj?.zinNo || '',
         leaderEmail: leaderObj?.email || '',
+        teamName: trimmedTeamName,
+        name: trimmedTeamName,
+        kana: teamKana.trim(),
+        profileText: profileText.trim().slice(0, 150),
         members: formattedMembers,
         memberCount: formattedMembers.length,
         hasUnder18,
-        requestedSong1: s1,
-        requestedSong2: s2,
-        requestedSong3: s3,
+        requestedSong1: finalSong1,
+        requestedSong2: finalSong2,
+        requestedSong3: finalSong3,
+        requestedSong1Genre: song1.genre.trim(),
+        requestedSong2Genre: song2.genre.trim(),
+        requestedSong3Genre: song3.genre.trim(),
+        requestedSong1CdType: song1.cdType.trim(),
+        requestedSong2CdType: song2.cdType.trim(),
+        requestedSong3CdType: song3.cdType.trim(),
+        requestedSong1DiscNo: song1.discNo.trim(),
+        requestedSong2DiscNo: song2.discNo.trim(),
+        requestedSong3DiscNo: song3.discNo.trim(),
         customSongDetails,
-        profileText: profileText.trim(),
+        selectedSong: finalSong1,
         photographer: photographer.trim(),
         remarks: remarks.trim(),
-        venue: '', section: '', order: '',
+        venue: '',
+        section: '',
+        order: '',
         createdAt: today,
         updatedAt: today,
         timestamp: serverTimestamp()
@@ -967,12 +1069,12 @@ const EventDetailPage = () => {
 
       if (saveAsTemplate) {
         await addDoc(collection(db, 'instructors', selectedLid, 'teams'), {
-          teamName: teamName.trim(),
+          teamName: trimmedTeamName,
           kana: teamKana.trim(),
           leaderLid: selectedLid,
           members: formattedMembers,
           memberCount: formattedMembers.length,
-          profileText: profileText.trim(),
+          profileText: profileText.trim().slice(0, 150),
           createdAt: today,
           updatedAt: today
         });
@@ -1018,18 +1120,6 @@ const EventDetailPage = () => {
     return lid.includes(kw) || name.includes(kw) || kana.includes(kw);
   });
 
-  const filterSongsByKeyword = (keyword) => {
-    const kw = (keyword || '').trim().toLowerCase();
-    if (!kw) return songs;
-    return songs.filter(
-      (s) =>
-        (s.title || '').toLowerCase().includes(kw) ||
-        (s.discNo || '').toLowerCase().includes(kw) ||
-        (s.genre || '').toLowerCase().includes(kw) ||
-        (s.zinOrMm || '').toLowerCase().includes(kw)
-    );
-  };
-
   if (loading) {
     return <div style={{ padding: '30px', textAlign: 'center', color: '#64748b' }}>データを読み込んでいます...</div>;
   }
@@ -1038,8 +1128,11 @@ const EventDetailPage = () => {
     return <div style={{ padding: '30px', textAlign: 'center', color: '#ef4444' }}>イベント情報が存在しません。</div>;
   }
 
+  const canAddMoreMembers = members.length < maxMembers;
+  const canAddMoreEditMembers = editingTeam ? editingTeam.members.length < maxMembers : false;
+
   return (
-    <div style={styles.container}>
+    <div style={styles.container} data-songs-count={songs.length}>
       <button onClick={() => navigate('/events')} style={styles.backBtn}>
         ← イベント一覧に戻る
       </button>
@@ -1306,7 +1399,13 @@ const EventDetailPage = () => {
                         )}
                       </td>
                       <td style={styles.td}>{team.leaderName || '-'}</td>
-                      <td style={styles.tdCenter}>{team.memberCount || 0}</td>
+                      <td style={styles.tdCenter}>
+                        {(Number.isFinite(Number(team.memberCount))
+                          ? Number(team.memberCount)
+                          : Array.isArray(team.members)
+                          ? team.members.length
+                          : 0) + 1}
+                      </td>
                       <td style={styles.td}>
                         1: {team.requestedSong1 || '-'}<br />
                         <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
@@ -1318,8 +1417,8 @@ const EventDetailPage = () => {
                         {team.remarks || '-'}
                         {Array.isArray(team.customSongDetails) && team.customSongDetails.length > 0 && (
                           <div style={{ fontSize: '0.75rem', color: '#2563eb', marginTop: '4px' }}>
-                            [未登録曲] {team.customSongDetails.map((c) =>
-                              `第${c.priority}:${c.title}(${c.genre || 'ジャンル未入力'}${c.duration ? `/${c.duration}` : ''})`
+                            [希望曲詳細] {team.customSongDetails.map((c) =>
+                              `第${c.priority}:${c.title}(${[c.cdType, c.discNo ? `No.${c.discNo}` : '', c.genre].filter(Boolean).join('/') || '-'})`
                             ).join('、')}
                           </div>
                         )}
@@ -1377,270 +1476,196 @@ const EventDetailPage = () => {
                     type="text"
                     value={editingTeam.teamName}
                     onChange={(e) => setEditingTeam({ ...editingTeam, teamName: e.target.value })}
+                    placeholder="例: Fiesta Caliente Team"
                     required
                     style={styles.input}
                   />
                 </label>
                 <label style={{ ...styles.label, flex: 1 }}>
-                  ふりがな
+                  チーム名フリガナ
                   <input
                     type="text"
                     value={editingTeam.kana}
                     onChange={(e) => setEditingTeam({ ...editingTeam, kana: e.target.value })}
+                    placeholder="例: フィエスタ カリエンテ チーム"
                     style={styles.input}
                   />
                 </label>
               </div>
 
+              <label style={styles.label}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>チーム紹介・PR文（最大150文字）</span>
+                  <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 'normal' }}>
+                    {(editingTeam.profileText || '').length} / 150文字
+                  </span>
+                </div>
+                <textarea
+                  value={editingTeam.profileText}
+                  onChange={(e) =>
+                    setEditingTeam({
+                      ...editingTeam,
+                      profileText: e.target.value.slice(0, 150)
+                    })
+                  }
+                  maxLength={150}
+                  rows={3}
+                  placeholder="MC紹介用のコメントなどがあれば入力してください"
+                  style={styles.textarea}
+                />
+              </label>
+
               <div style={styles.memberSectionHeader}>
-                <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#1e293b' }}>
-                  メンバー情報（現在 {editingTeam.members.length} / 15名）
-                </h3>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#1e293b' }}>
+                    メンバー情報（計 {editingTeam.members.length + 1}名：代表者 + メンバー {editingTeam.members.length}名）
+                  </h3>
+                  <div style={styles.memberNoteText}>
+                    ※代表者を除く、{minMembers}名 ～ {maxMembers}名 のメンバーを入力してください。
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={handleAddEditTeamMember}
-                  style={styles.addMemberBtnSmall}
+                  disabled={!canAddMoreEditMembers}
+                  style={{
+                    ...styles.addMemberBtnSmall,
+                    ...(!canAddMoreEditMembers ? styles.addBtnDisabled : {})
+                  }}
                 >
-                  + メンバー追加
+                  {canAddMoreEditMembers
+                    ? '+ メンバーを追加'
+                    : `上限に達しました（最大${maxMembers}名）`}
                 </button>
               </div>
 
-              <div style={{ maxHeight: '260px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {editingTeam.members.map((m, idx) => (
-                  <div key={idx} style={styles.memberCardMini}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#475569' }}>メンバー {idx + 1}</span>
-                      {editingTeam.members.length > 1 && (
-                        <button type="button" onClick={() => handleRemoveEditTeamMember(idx)} style={styles.removeRowBtn}>
-                          削除
-                        </button>
-                      )}
-                    </div>
-                    <div style={styles.rowInputs}>
-                      <input
-                        type="text"
-                        value={m.name}
-                        onChange={(e) => handleEditTeamMemberChange(idx, 'name', e.target.value)}
-                        placeholder="氏名 *"
-                        required
-                        style={{ ...styles.input, flex: 2 }}
-                      />
-                      <input
-                        type="text"
-                        value={m.kana}
-                        onChange={(e) => handleEditTeamMemberChange(idx, 'kana', e.target.value)}
-                        placeholder="フリガナ"
-                        style={{ ...styles.input, flex: 2 }}
-                      />
-                      <input
-                        type="text"
-                        value={m.memberNo}
-                        onChange={(e) => handleEditTeamMemberChange(idx, 'memberNo', e.target.value)}
-                        placeholder="会員No"
-                        style={{ ...styles.input, flex: 1 }}
-                      />
-                    </div>
-                    <div style={{ marginTop: '6px' }}>
-                      <label style={{ fontSize: '0.82rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <input
-                          type="checkbox"
-                          checked={m.isUnder18}
-                          onChange={(e) => handleEditTeamMemberChange(idx, 'isUnder18', e.target.checked)}
-                        />
-                        18歳以下
-                      </label>
-                      {m.isUnder18 && (
-                        <div style={styles.minorDetailBox}>
-                          <div style={styles.rowInputs}>
-                            <label style={{ ...styles.label, flex: 1 }}>
-                              生年月日 <span style={styles.required}>*</span>
-                              <input
-                                type="date"
-                                value={m.birthDate || ''}
-                                onChange={(e) => handleEditTeamMemberChange(idx, 'birthDate', e.target.value)}
-                                required={m.isUnder18}
-                                style={styles.input}
-                              />
-                            </label>
-                            <label style={{ ...styles.label, flex: 1 }}>
-                              保護者名 <span style={styles.required}>*</span>
-                              <input
-                                type="text"
-                                value={m.guardianName || ''}
-                                onChange={(e) => handleEditTeamMemberChange(idx, 'guardianName', e.target.value)}
-                                placeholder="例: 山田 花子"
-                                required={m.isUnder18}
-                                style={styles.input}
-                              />
-                            </label>
-                          </div>
-                        </div>
-                      )}
-                    </div>
+              {editingTeam.members.length > maxMembers && (
+                <div style={styles.overWarningBox}>
+                  人数がオーバーしています。{editingTeam.members.length - maxMembers}名、登録を解除してください。
+                </div>
+              )}
+
+              <div style={{ maxHeight: '280px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={styles.leaderMemberCard}>
+                  <strong style={{ fontSize: '0.82rem', color: '#9a3412' }}>メンバー 1（代表者）</strong>
+                  <div style={{ fontSize: '0.88rem', color: '#1e293b', marginTop: '2px' }}>
+                    {editingTeam.leaderMemberNo ? `ZIN No: ${editingTeam.leaderMemberNo} / ` : ''}
+                    <strong>{editingTeam.leaderName || '（代表者名未設定）'}</strong>
+                    {editingTeam.leaderKana ? `（${editingTeam.leaderKana}）` : ''}
                   </div>
-                ))}
-              </div>
+                </div>
 
-              <label style={styles.label}>
-                チームプロフィール（最大150文字）
-                <textarea
-                  value={editingTeam.profileText}
-                  onChange={(e) => setEditingTeam({ ...editingTeam, profileText: e.target.value })}
-                  maxLength={150}
-                  rows={3}
-                  style={styles.textarea}
-                />
-                <span style={{ fontSize: '0.78rem', color: '#64748b', textAlign: 'right', fontWeight: 'normal' }}>
-                  {(editingTeam.profileText || '').length} / 150 文字
-                </span>
-              </label>
-
-              <hr style={{ border: '0', borderTop: '1px solid #e2e8f0', margin: '6px 0' }} />
-
-              <h3 style={{ fontSize: '1rem', margin: '0 0 4px 0', color: '#1e293b' }}>
-                希望楽曲の変更（第1〜第3希望・重複不可）
-              </h3>
-
-              {editSongSlots.map((slot, idx) => {
-                const matchedSongs = filterSongsByKeyword(slot.searchKeyword);
-                const similarSongs = slot.mode === 'custom' ? findSimilarSongs(slot.customTitle, songs) : [];
-
-                return (
-                  <div key={idx} style={styles.songSelectGroup}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                      <label style={{ ...styles.label, flexDirection: 'row', alignItems: 'center', gap: '4px' }}>
-                        第{idx + 1}希望曲 <span style={styles.required}>*</span>
-                        {slot.mode === 'custom' && (
-                          <span style={styles.customBadge}>未登録曲（自由入力）</span>
+                {editingTeam.members.map((m, idx) => {
+                  const calculatedAge = m.birthDate ? calcAgeOnDate(m.birthDate, eventDateStr) : null;
+                  const canRemove = editingTeam.members.length > Math.max(1, minMembers);
+                  return (
+                    <div key={idx} style={styles.memberCardMini}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                        <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#475569' }}>
+                          メンバー {idx + 2}
+                        </span>
+                        {canRemove && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveEditTeamMember(idx)}
+                            style={styles.removeRowBtn}
+                          >
+                            削除
+                          </button>
                         )}
-                      </label>
-
-                      {slot.mode === 'select' ? (
-                        <button
-                          type="button"
-                          onClick={() => handleEditSwitchToCustom(idx)}
-                          style={styles.switchModeLinkBtn}
-                        >
-                          希望の曲が見つからないので自由入力する
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleEditSwitchToSelect(idx, slot.customTitle)}
-                          style={styles.switchBackLinkBtn}
-                        >
-                          ← 登録済み楽曲から探すに戻る
-                        </button>
-                      )}
-                    </div>
-
-                    {slot.mode === 'select' ? (
-                      <>
+                      </div>
+                      <div style={styles.rowInputs}>
                         <input
                           type="text"
-                          value={slot.searchKeyword}
-                          onChange={(e) => updateEditSongSlot(idx, { searchKeyword: e.target.value })}
-                          placeholder="曲名・DiscNo・ジャンルで検索して絞り込み..."
-                          style={{ ...styles.input, marginBottom: '6px', fontSize: '0.85rem' }}
+                          value={m.memberNo || ''}
+                          onChange={(e) => handleEditTeamMemberChange(idx, 'memberNo', e.target.value)}
+                          placeholder="ZIN No"
+                          style={{ ...styles.input, flex: '0 1 130px' }}
                         />
-                        <select
-                          value={slot.selectedTitle}
-                          onChange={(e) => updateEditSongSlot(idx, { selectedTitle: e.target.value })}
-                          required={slot.mode === 'select'}
-                          style={styles.input}
-                        >
-                          <option value="">
-                            {matchedSongs.length === 0 && slot.searchKeyword
-                              ? '-- 該当する曲が見つかりません --'
-                              : '-- 曲を選択してください --'}
-                          </option>
-                          {matchedSongs.map((s) => (
-                            <option key={s.id} value={s.title}>
-                              [{s.zinOrMm} Disc.{s.discNo}] {s.title}（{s.genre || '-'}）
-                            </option>
-                          ))}
-                        </select>
-
-                        {slot.searchKeyword.trim() && matchedSongs.length === 0 && (
-                          <div style={styles.notFoundHint}>
-                            「{slot.searchKeyword}」に一致する登録曲はありませんでした。
-                            <button
-                              type="button"
-                              onClick={() => handleEditSwitchToCustom(idx)}
-                              style={styles.inlineActionBtn}
-                            >
-                              この曲名で自由入力する →
-                            </button>
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <div style={styles.customSongBox}>
-                        <div style={styles.rowInputs}>
-                          <label style={{ ...styles.label, flex: 2 }}>
-                            楽曲名 <span style={styles.required}>*</span>
-                            <input
-                              type="text"
-                              value={slot.customTitle}
-                              onChange={(e) => updateEditSongSlot(idx, { customTitle: e.target.value })}
-                              placeholder="例: Baila Morena"
-                              required={slot.mode === 'custom'}
-                              style={styles.input}
-                            />
-                          </label>
-                          <label style={{ ...styles.label, flex: 1 }}>
-                            ジャンル <span style={styles.required}>*</span>
-                            <input
-                              type="text"
-                              value={slot.customGenre}
-                              onChange={(e) => updateEditSongSlot(idx, { customGenre: e.target.value })}
-                              placeholder="例: Salsa / Reggaeton"
-                              required={slot.mode === 'custom'}
-                              style={styles.input}
-                            />
-                          </label>
-                          <label style={{ ...styles.label, flex: 1 }}>
-                            長さ（任意）
-                            <input
-                              type="text"
-                              value={slot.customDuration}
-                              onChange={(e) => updateEditSongSlot(idx, { customDuration: e.target.value })}
-                              placeholder="例: 03:30"
-                              style={styles.input}
-                            />
-                          </label>
-                        </div>
-
-                        {similarSongs.length > 0 && (
-                          <div style={styles.suggestionBox}>
-                            <div style={styles.suggestionTitle}>
-                              💡 登録済み楽曲に似た曲名があります。もしかして：
-                            </div>
-                            <div style={styles.suggestionChips}>
-                              {similarSongs.map((cand) => (
-                                <button
-                                  key={cand.id}
-                                  type="button"
-                                  onClick={() => handleEditPickSuggestionSong(idx, cand)}
-                                  style={styles.suggestionChipBtn}
-                                >
-                                  {cand.title}
-                                  <span style={{ fontSize: '0.75rem', color: '#475569', marginLeft: '4px' }}>
-                                    [{cand.zinOrMm || ''} {cand.discNo ? `Disc.${cand.discNo}` : ''}]
+                        <input
+                          type="text"
+                          value={m.name}
+                          onChange={(e) => handleEditTeamMemberChange(idx, 'name', e.target.value)}
+                          placeholder="氏名"
+                          style={{ ...styles.input, flex: 2 }}
+                        />
+                        <input
+                          type="text"
+                          value={m.kana}
+                          onChange={(e) => handleEditTeamMemberChange(idx, 'kana', e.target.value)}
+                          placeholder="フリガナ"
+                          style={{ ...styles.input, flex: 2 }}
+                        />
+                      </div>
+                      <div style={{ marginTop: '6px' }}>
+                        <label style={{ fontSize: '0.82rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(m.isUnder18)}
+                            onChange={(e) => handleEditTeamMemberChange(idx, 'isUnder18', e.target.checked)}
+                          />
+                          <span>18歳以下（イベント当日{eventDateStr ? ` ${eventDateStr} ` : ''}時点で18歳以下）</span>
+                        </label>
+                        {m.isUnder18 && (
+                          <div style={styles.minorDetailBox}>
+                            <div style={styles.rowInputs}>
+                              <label style={{ ...styles.label, flex: '0 1 200px' }}>
+                                生年月日 <span style={styles.required}>*</span>
+                                <input
+                                  type="date"
+                                  value={m.birthDate || ''}
+                                  onChange={(e) => handleEditTeamMemberChange(idx, 'birthDate', e.target.value)}
+                                  required={m.isUnder18}
+                                  style={styles.input}
+                                />
+                                {calculatedAge !== null && (
+                                  <span
+                                    style={{
+                                      fontSize: '0.76rem',
+                                      fontWeight: 'bold',
+                                      color: calculatedAge > 18 ? '#dc2626' : '#15803d'
+                                    }}
+                                  >
+                                    イベント当日時点: 満{calculatedAge}歳
+                                    {calculatedAge > 18 ? '（18歳以下対象外）' : '（18歳以下対象）'}
                                   </span>
-                                </button>
-                              ))}
+                                )}
+                              </label>
+                              <label style={{ ...styles.label, flex: '1 1 260px' }}>
+                                JWI HPでチームメンバー登録をした、またはこれからする保護者のお名前をご入力ください。 <span style={styles.required}>*</span>
+                                <input
+                                  type="text"
+                                  value={m.guardianName || ''}
+                                  onChange={(e) => handleEditTeamMemberChange(idx, 'guardianName', e.target.value)}
+                                  placeholder="保護者のお名前を入力してください"
+                                  required={m.isUnder18}
+                                  style={styles.input}
+                                />
+                              </label>
                             </div>
                           </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <hr style={{ border: '0', borderTop: '1px solid #e2e8f0', margin: '6px 0' }} />
+
+              <h3 style={{ fontSize: '1rem', margin: '0 0 2px 0', color: '#1e293b' }}>
+                希望曲（第1〜第3希望・3曲すべて必須・重複不可）
+              </h3>
+              <p style={styles.hintText}>
+                第1〜第3希望まで、CD（ZIN / MM / その他）・CDのNo・希望楽曲名・ジャンルの4項目すべてをご入力ください。3曲とも異なる楽曲をご指定ください。
+              </p>
+
+              <SongInputBlock label="第1希望曲" value={editSong1} onChange={setEditSong1} />
+              <SongInputBlock label="第2希望曲" value={editSong2} onChange={setEditSong2} />
+              <SongInputBlock label="第3希望曲" value={editSong3} onChange={setEditSong3} />
 
               <label style={styles.label}>
-                撮影者（任意）:
+                撮影者（任意）
                 <input
                   type="text"
                   value={editingTeam.photographer || ''}
@@ -1651,11 +1676,12 @@ const EventDetailPage = () => {
               </label>
 
               <label style={styles.label}>
-                要望・備考:
+                備考・連絡事項
                 <textarea
                   value={editingTeam.remarks}
                   onChange={(e) => setEditingTeam({ ...editingTeam, remarks: e.target.value })}
                   rows={2}
+                  placeholder="運営への連絡事項があれば入力してください"
                   style={styles.textarea}
                 />
               </label>
@@ -1673,7 +1699,7 @@ const EventDetailPage = () => {
         </div>
       )}
 
-      {/* --- チーム追加モーダル --- */}
+      {/* --- 管理者による代理チームエントリー追加モーダル --- */}
       {isAddTeamModalOpen && (
         <div style={styles.modalOverlay}>
           <div style={styles.modalContentLarge}>
@@ -1681,7 +1707,7 @@ const EventDetailPage = () => {
             <form onSubmit={handleAdminAddTeam} style={styles.form}>
               <div style={styles.searchSelectBox}>
                 <label style={styles.label}>
-                  代表者検索（LID・名前・フリガナ）:
+                  代表者検索（LID・名前・フリガナ）
                   <input
                     type="text"
                     value={instructorSearchKeyword}
@@ -1713,21 +1739,30 @@ const EventDetailPage = () => {
               </div>
 
               {selectedLid && (
-                <label style={styles.label}>
-                  登録済みチームテンプレートを呼び出す:
-                  <select
-                    value={selectedTemplateId}
-                    onChange={handleSelectTemplate}
-                    style={styles.input}
-                  >
-                    <option value="">-- テンプレートを使わず新規入力する --</option>
-                    {instructorTemplates.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.teamName || t.name}（メンバー {t.members?.length || 0}名）
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div style={styles.searchSelectBox}>
+                  <span style={styles.label}>登録済みチームフォーマット</span>
+                  <div style={styles.templateRow}>
+                    <select
+                      value={selectedTemplateId}
+                      onChange={handleSelectTemplate}
+                      style={{ ...styles.input, flex: 1 }}
+                    >
+                      <option value="">-- 手入力（選択解除で入力内容をリセット） --</option>
+                      {instructorTemplates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.teamName || t.name}（メンバー {t.members?.length || 0}名）
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={clearTeamAndMembers}
+                      style={styles.resetBtn}
+                    >
+                      入力内容をリセット
+                    </button>
+                  </div>
+                </div>
               )}
 
               <div style={styles.rowInputs}>
@@ -1737,117 +1772,36 @@ const EventDetailPage = () => {
                     type="text"
                     value={teamName}
                     onChange={(e) => setTeamName(e.target.value)}
+                    placeholder="例: Fiesta Caliente Team"
                     required
                     style={styles.input}
                   />
                 </label>
                 <label style={{ ...styles.label, flex: 1 }}>
-                  ふりがな
+                  チーム名フリガナ
                   <input
                     type="text"
                     value={teamKana}
                     onChange={(e) => setTeamKana(e.target.value)}
+                    placeholder="例: フィエスタ カリエンテ チーム"
                     style={styles.input}
                   />
                 </label>
               </div>
 
-              <div style={styles.memberSectionHeader}>
-                <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#1e293b' }}>
-                  メンバー情報（最大15名）
-                </h3>
-                <button
-                  type="button"
-                  onClick={handleAddMemberRow}
-                  style={styles.addMemberBtnSmall}
-                >
-                  + メンバー追加
-                </button>
-              </div>
-
-              <div style={{ maxHeight: '240px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {members.map((m, idx) => (
-                  <div key={idx} style={styles.memberCardMini}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#475569' }}>メンバー {idx + 1}</span>
-                      {members.length > 1 && (
-                        <button type="button" onClick={() => handleRemoveMemberRow(idx)} style={styles.removeRowBtn}>
-                          削除
-                        </button>
-                      )}
-                    </div>
-                    <div style={styles.rowInputs}>
-                      <input
-                        type="text"
-                        value={m.name}
-                        onChange={(e) => handleMemberChange(idx, 'name', e.target.value)}
-                        placeholder="氏名 *"
-                        required
-                        style={{ ...styles.input, flex: 2 }}
-                      />
-                      <input
-                        type="text"
-                        value={m.kana}
-                        onChange={(e) => handleMemberChange(idx, 'kana', e.target.value)}
-                        placeholder="フリガナ"
-                        style={{ ...styles.input, flex: 2 }}
-                      />
-                      <input
-                        type="text"
-                        value={m.memberNo}
-                        onChange={(e) => handleMemberChange(idx, 'memberNo', e.target.value)}
-                        placeholder="会員No"
-                        style={{ ...styles.input, flex: 1 }}
-                      />
-                    </div>
-                    <div style={{ marginTop: '4px' }}>
-                      <label style={{ fontSize: '0.82rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <input
-                          type="checkbox"
-                          checked={m.isUnder18}
-                          onChange={(e) => handleMemberChange(idx, 'isUnder18', e.target.checked)}
-                        />
-                        18歳以下
-                      </label>
-                      {m.isUnder18 && (
-                        <div style={styles.minorDetailBox}>
-                          <div style={styles.rowInputs}>
-                            <label style={{ ...styles.label, flex: 1 }}>
-                              生年月日 <span style={styles.required}>*</span>
-                              <input
-                                type="date"
-                                value={m.birthDate || ''}
-                                onChange={(e) => handleMemberChange(idx, 'birthDate', e.target.value)}
-                                required={m.isUnder18}
-                                style={styles.input}
-                              />
-                            </label>
-                            <label style={{ ...styles.label, flex: 1 }}>
-                              保護者名 <span style={styles.required}>*</span>
-                              <input
-                                type="text"
-                                value={m.guardianName || ''}
-                                onChange={(e) => handleMemberChange(idx, 'guardianName', e.target.value)}
-                                placeholder="例: 山田 花子"
-                                required={m.isUnder18}
-                                style={styles.input}
-                              />
-                            </label>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
               <label style={styles.label}>
-                チームプロフィール（最大150文字）
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>チーム紹介・PR文（最大150文字）</span>
+                  <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 'normal' }}>
+                    {profileText.length} / 150文字
+                  </span>
+                </div>
                 <textarea
                   value={profileText}
-                  onChange={(e) => setProfileText(e.target.value)}
+                  onChange={(e) => setProfileText(e.target.value.slice(0, 150))}
                   maxLength={150}
-                  rows={2}
+                  rows={3}
+                  placeholder="MC紹介用のコメントなどがあれば入力してください"
                   style={styles.textarea}
                 />
               </label>
@@ -1863,152 +1817,165 @@ const EventDetailPage = () => {
                 </label>
               )}
 
-              <hr style={{ border: '0', borderTop: '1px solid #e2e8f0', margin: '10px 0' }} />
+              <div style={styles.memberSectionHeader}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#1e293b' }}>
+                    メンバー情報（計 {members.length + 1}名：代表者 + メンバー {members.length}名）
+                  </h3>
+                  <div style={styles.memberNoteText}>
+                    ※代表者を除く、{minMembers}名 ～ {maxMembers}名 のメンバーを入力してください。
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddMemberRow}
+                  disabled={!canAddMoreMembers}
+                  style={{
+                    ...styles.addMemberBtnSmall,
+                    ...(!canAddMoreMembers ? styles.addBtnDisabled : {})
+                  }}
+                >
+                  {canAddMoreMembers
+                    ? '+ メンバーを追加'
+                    : `上限に達しました（最大${maxMembers}名）`}
+                </button>
+              </div>
 
-              <h3 style={{ fontSize: '1rem', margin: '0 0 5px 0', color: '#1e293b' }}>
-                希望曲の選択（すべて必須・まずは登録曲から検索してください）
-              </h3>
+              {members.length > maxMembers && (
+                <div style={styles.overWarningBox}>
+                  人数がオーバーしています。{members.length - maxMembers}名、登録を解除してください。
+                </div>
+              )}
 
-              {songSlots.map((slot, idx) => {
-                const matchedSongs = filterSongsByKeyword(slot.searchKeyword);
-                const similarSongs = slot.mode === 'custom' ? findSimilarSongs(slot.customTitle, songs) : [];
-
-                return (
-                  <div key={idx} style={styles.songSelectGroup}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                      <label style={{ ...styles.label, flexDirection: 'row', alignItems: 'center', gap: '4px' }}>
-                        第{idx + 1}希望曲 <span style={styles.required}>*</span>
-                        {slot.mode === 'custom' && (
-                          <span style={styles.customBadge}>未登録曲（自由入力）</span>
-                        )}
-                      </label>
-
-                      {slot.mode === 'select' ? (
-                        <button
-                          type="button"
-                          onClick={() => handleSwitchToCustom(idx)}
-                          style={styles.switchModeLinkBtn}
-                        >
-                          希望の曲が見つからないので自由入力する
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleSwitchToSelect(idx, slot.customTitle)}
-                          style={styles.switchBackLinkBtn}
-                        >
-                          ← 登録済み楽曲から探すに戻る
-                        </button>
-                      )}
-                    </div>
-
-                    {slot.mode === 'select' ? (
+              <div style={{ maxHeight: '280px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={styles.leaderMemberCard}>
+                  <strong style={{ fontSize: '0.82rem', color: '#9a3412' }}>メンバー 1（代表者）</strong>
+                  <div style={{ fontSize: '0.88rem', color: '#1e293b', marginTop: '2px' }}>
+                    {selectedLeaderObj ? (
                       <>
-                        <input
-                          type="text"
-                          value={slot.searchKeyword}
-                          onChange={(e) => updateSongSlot(idx, { searchKeyword: e.target.value })}
-                          placeholder="曲名・DiscNo・ジャンルで検索して絞り込み..."
-                          style={{ ...styles.input, marginBottom: '6px', fontSize: '0.85rem' }}
-                        />
-                        <select
-                          value={slot.selectedTitle}
-                          onChange={(e) => updateSongSlot(idx, { selectedTitle: e.target.value })}
-                          required={slot.mode === 'select'}
-                          style={styles.input}
-                        >
-                          <option value="">
-                            {matchedSongs.length === 0 && slot.searchKeyword
-                              ? '-- 該当する曲が見つかりません --'
-                              : '-- 曲を選択してください --'}
-                          </option>
-                          {matchedSongs.map((s) => (
-                            <option key={s.id} value={s.title}>
-                              [{s.zinOrMm} Disc.{s.discNo}] {s.title}（{s.genre || '-'}）
-                            </option>
-                          ))}
-                        </select>
-
-                        {slot.searchKeyword.trim() && matchedSongs.length === 0 && (
-                          <div style={styles.notFoundHint}>
-                            「{slot.searchKeyword}」に一致する登録曲はありませんでした。
-                            <button
-                              type="button"
-                              onClick={() => handleSwitchToCustom(idx)}
-                              style={styles.inlineActionBtn}
-                            >
-                              この曲名で自由入力する →
-                            </button>
-                          </div>
-                        )}
+                        {selectedLeaderObj.memberNo || selectedLeaderObj.zinNo
+                          ? `ZIN No: ${selectedLeaderObj.memberNo || selectedLeaderObj.zinNo} / `
+                          : ''}
+                        <strong>{selectedLeaderObj.name || '（代表者名未設定）'}</strong>
+                        {selectedLeaderObj.kana ? `（${selectedLeaderObj.kana}）` : ''}
                       </>
                     ) : (
-                      <div style={styles.customSongBox}>
-                        <div style={styles.rowInputs}>
-                          <label style={{ ...styles.label, flex: 2 }}>
-                            楽曲名 <span style={styles.required}>*</span>
-                            <input
-                              type="text"
-                              value={slot.customTitle}
-                              onChange={(e) => updateSongSlot(idx, { customTitle: e.target.value })}
-                              placeholder="例: Baila Morena"
-                              required={slot.mode === 'custom'}
-                              style={styles.input}
-                            />
-                          </label>
-                          <label style={{ ...styles.label, flex: 1 }}>
-                            ジャンル <span style={styles.required}>*</span>
-                            <input
-                              type="text"
-                              value={slot.customGenre}
-                              onChange={(e) => updateSongSlot(idx, { customGenre: e.target.value })}
-                              placeholder="例: Salsa / Reggaeton"
-                              required={slot.mode === 'custom'}
-                              style={styles.input}
-                            />
-                          </label>
-                          <label style={{ ...styles.label, flex: 1 }}>
-                            長さ（任意）
-                            <input
-                              type="text"
-                              value={slot.customDuration}
-                              onChange={(e) => updateSongSlot(idx, { customDuration: e.target.value })}
-                              placeholder="例: 03:30"
-                              style={styles.input}
-                            />
-                          </label>
-                        </div>
+                      '（上で代表者を選択すると自動表示されます）'
+                    )}
+                  </div>
+                </div>
 
-                        {similarSongs.length > 0 && (
-                          <div style={styles.suggestionBox}>
-                            <div style={styles.suggestionTitle}>
-                              💡 登録済み楽曲に似た曲名があります。もしかして：
-                            </div>
-                            <div style={styles.suggestionChips}>
-                              {similarSongs.map((cand) => (
-                                <button
-                                  key={cand.id}
-                                  type="button"
-                                  onClick={() => handlePickSuggestionSong(idx, cand)}
-                                  style={styles.suggestionChipBtn}
-                                >
-                                  {cand.title}
-                                  <span style={{ fontSize: '0.75rem', color: '#475569', marginLeft: '4px' }}>
-                                    [{cand.zinOrMm || ''} {cand.discNo ? `Disc.${cand.discNo}` : ''}]
+                {members.map((m, idx) => {
+                  const calculatedAge = m.birthDate ? calcAgeOnDate(m.birthDate, eventDateStr) : null;
+                  const canRemove = members.length > Math.max(1, minMembers);
+                  return (
+                    <div key={idx} style={styles.memberCardMini}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                        <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#475569' }}>
+                          メンバー {idx + 2}
+                        </span>
+                        {canRemove && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveMemberRow(idx)}
+                            style={styles.removeRowBtn}
+                          >
+                            削除
+                          </button>
+                        )}
+                      </div>
+                      <div style={styles.rowInputs}>
+                        <input
+                          type="text"
+                          value={m.memberNo || ''}
+                          onChange={(e) => handleMemberChange(idx, 'memberNo', e.target.value)}
+                          placeholder="ZIN No"
+                          style={{ ...styles.input, flex: '0 1 130px' }}
+                        />
+                        <input
+                          type="text"
+                          value={m.name}
+                          onChange={(e) => handleMemberChange(idx, 'name', e.target.value)}
+                          placeholder="氏名"
+                          style={{ ...styles.input, flex: 2 }}
+                        />
+                        <input
+                          type="text"
+                          value={m.kana}
+                          onChange={(e) => handleMemberChange(idx, 'kana', e.target.value)}
+                          placeholder="フリガナ"
+                          style={{ ...styles.input, flex: 2 }}
+                        />
+                      </div>
+                      <div style={{ marginTop: '6px' }}>
+                        <label style={{ fontSize: '0.82rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(m.isUnder18)}
+                            onChange={(e) => handleMemberChange(idx, 'isUnder18', e.target.checked)}
+                          />
+                          <span>18歳以下（イベント当日{eventDateStr ? ` ${eventDateStr} ` : ''}時点で18歳以下）</span>
+                        </label>
+                        {m.isUnder18 && (
+                          <div style={styles.minorDetailBox}>
+                            <div style={styles.rowInputs}>
+                              <label style={{ ...styles.label, flex: '0 1 200px' }}>
+                                生年月日 <span style={styles.required}>*</span>
+                                <input
+                                  type="date"
+                                  value={m.birthDate || ''}
+                                  onChange={(e) => handleMemberChange(idx, 'birthDate', e.target.value)}
+                                  required={m.isUnder18}
+                                  style={styles.input}
+                                />
+                                {calculatedAge !== null && (
+                                  <span
+                                    style={{
+                                      fontSize: '0.76rem',
+                                      fontWeight: 'bold',
+                                      color: calculatedAge > 18 ? '#dc2626' : '#15803d'
+                                    }}
+                                  >
+                                    イベント当日時点: 満{calculatedAge}歳
+                                    {calculatedAge > 18 ? '（18歳以下対象外）' : '（18歳以下対象）'}
                                   </span>
-                                </button>
-                              ))}
+                                )}
+                              </label>
+                              <label style={{ ...styles.label, flex: '1 1 260px' }}>
+                                JWI HPでチームメンバー登録をした、またはこれからする保護者のお名前をご入力ください。 <span style={styles.required}>*</span>
+                                <input
+                                  type="text"
+                                  value={m.guardianName || ''}
+                                  onChange={(e) => handleMemberChange(idx, 'guardianName', e.target.value)}
+                                  placeholder="保護者のお名前を入力してください"
+                                  required={m.isUnder18}
+                                  style={styles.input}
+                                />
+                              </label>
                             </div>
                           </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <hr style={{ border: '0', borderTop: '1px solid #e2e8f0', margin: '10px 0' }} />
+
+              <h3 style={{ fontSize: '1rem', margin: '0 0 2px 0', color: '#1e293b' }}>
+                希望曲（第1〜第3希望・3曲すべて必須・重複不可）
+              </h3>
+              <p style={styles.hintText}>
+                第1〜第3希望まで、CD（ZIN / MM / その他）・CDのNo・希望楽曲名・ジャンルの4項目すべてをご入力ください。3曲とも異なる楽曲をご指定ください。
+              </p>
+
+              <SongInputBlock label="第1希望曲" value={song1} onChange={setSong1} />
+              <SongInputBlock label="第2希望曲" value={song2} onChange={setSong2} />
+              <SongInputBlock label="第3希望曲" value={song3} onChange={setSong3} />
 
               <label style={styles.label}>
-                撮影者（任意）:
+                撮影者（任意）
                 <input
                   type="text"
                   value={photographer}
@@ -2019,12 +1986,12 @@ const EventDetailPage = () => {
               </label>
 
               <label style={styles.label}>
-                要望・備考（例: 午後は予定あり、〇〇チームと代表者が同じ 等）:
+                備考・連絡事項
                 <textarea
                   value={remarks}
                   onChange={(e) => setRemarks(e.target.value)}
                   rows={2}
-                  placeholder="特記事項があれば入力してください"
+                  placeholder="運営への連絡事項があれば入力してください"
                   style={styles.textarea}
                 />
               </label>
@@ -2032,7 +1999,7 @@ const EventDetailPage = () => {
               <div style={styles.modalActions}>
                 <button type="button" onClick={() => setIsAddTeamModalOpen(false)} style={styles.cancelBtn}>キャンセル</button>
                 <button type="submit" disabled={submittingTeam} style={styles.submitBtn}>
-                  {submittingTeam ? '登録中...' : 'チームをエントリーする'}
+                  {submittingTeam ? '登録中...' : 'この内容でエントリーする'}
                 </button>
               </div>
             </form>
@@ -2240,33 +2207,33 @@ const styles = {
   memberHitBadge: { marginTop: '4px', fontSize: '0.76rem', color: '#1e40af', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '4px', padding: '2px 6px', display: 'inline-block', fontWeight: 'normal' },
   modalOverlay: { position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 },
   modalContent: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '540px', maxWidth: '94%', maxHeight: '90vh', overflowY: 'auto' },
-  modalContentLarge: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '740px', maxWidth: '94%', maxHeight: '90vh', overflowY: 'auto' },
+  modalContentLarge: { background: '#ffffff', padding: '30px', borderRadius: '12px', width: '780px', maxWidth: '94%', maxHeight: '90vh', overflowY: 'auto' },
   form: { display: 'flex', flexDirection: 'column', gap: '12px' },
   label: { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.88rem', fontWeight: 'bold', color: '#334155' },
+  labelRow: { display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.88rem', fontWeight: 'bold', color: '#334155' },
   required: { color: '#ef4444' },
-  input: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.9rem', fontWeight: 'normal' },
-  textarea: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.9rem', fontFamily: 'sans-serif' },
+  input: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.9rem', fontWeight: 'normal', width: '100%', boxSizing: 'border-box' },
+  textarea: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.9rem', fontFamily: 'sans-serif', width: '100%', boxSizing: 'border-box' },
   instructorListBox: { border: '1px solid #cbd5e1', borderRadius: '6px', padding: '10px 12px', maxHeight: '150px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px', backgroundColor: '#f8fafc', fontWeight: 'normal' },
   instructorCheckboxLabel: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', color: '#1e293b', cursor: 'pointer' },
   memberNoteText: { fontSize: '0.8rem', color: '#64748b', marginTop: '4px', fontWeight: 'normal' },
+  hintText: { fontSize: '0.82rem', color: '#64748b', margin: '0 0 6px 0' },
+  overWarningBox: { backgroundColor: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', borderRadius: '8px', padding: '10px 12px', fontSize: '0.84rem', fontWeight: 'bold' },
   searchSelectBox: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', padding: '12px', borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '10px' },
+  templateRow: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' },
+  resetBtn: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#334155', fontSize: '0.82rem', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap' },
   rowInputs: { display: 'flex', gap: '10px', flexWrap: 'wrap' },
-  memberSectionHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' },
-  addMemberBtnSmall: { padding: '4px 10px', backgroundColor: '#eff6ff', color: '#2563eb', border: '1px solid #2563eb', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 'bold', cursor: 'pointer' },
-  memberCardMini: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '8px' },
-  minorDetailBox: { marginTop: '8px', padding: '10px', backgroundColor: '#fff7ed', border: '1px solid #fed7aa', borderRadius: '6px' },
-  removeRowBtn: { backgroundColor: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', borderRadius: '4px', fontSize: '0.75rem', padding: '2px 6px', cursor: 'pointer' },
+  memberSectionHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginTop: '8px' },
+  addMemberBtnSmall: { padding: '6px 12px', backgroundColor: '#fff7ed', color: '#ea580c', border: '1px solid #ea580c', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 'bold', cursor: 'pointer' },
+  addBtnDisabled: { borderColor: '#cbd5e1', backgroundColor: '#f1f5f9', color: '#94a3b8', cursor: 'not-allowed' },
+  leaderMemberCard: { backgroundColor: '#fff7ed', border: '1px solid #fdba74', borderRadius: '6px', padding: '10px' },
+  memberCardMini: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px' },
+  minorDetailBox: { marginTop: '8px', padding: '10px', backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '6px' },
+  removeRowBtn: { backgroundColor: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', borderRadius: '4px', fontSize: '0.75rem', padding: '2px 8px', cursor: 'pointer' },
   songSelectGroup: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', padding: '12px', borderRadius: '8px' },
-  customBadge: { backgroundColor: '#fef3c7', color: '#b45309', fontSize: '0.72rem', padding: '2px 6px', borderRadius: '4px', marginLeft: '6px' },
-  switchModeLinkBtn: { background: 'none', border: 'none', color: '#64748b', fontSize: '0.78rem', textDecoration: 'underline', cursor: 'pointer', padding: 0 },
-  switchBackLinkBtn: { background: 'none', border: 'none', color: '#2563eb', fontSize: '0.8rem', fontWeight: 'bold', textDecoration: 'underline', cursor: 'pointer', padding: 0 },
-  notFoundHint: { marginTop: '8px', padding: '8px 10px', backgroundColor: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', fontSize: '0.82rem', color: '#92400e', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' },
-  inlineActionBtn: { backgroundColor: '#f6b179', color: '#1e293b', border: 'none', borderRadius: '4px', padding: '4px 10px', fontSize: '0.78rem', fontWeight: 'bold', cursor: 'pointer' },
-  customSongBox: { backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '10px' },
-  suggestionBox: { backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '8px 10px' },
-  suggestionTitle: { fontSize: '0.8rem', fontWeight: 'bold', color: '#1e40af', marginBottom: '6px' },
-  suggestionChips: { display: 'flex', flexWrap: 'wrap', gap: '6px' },
-  suggestionChipBtn: { backgroundColor: '#ffffff', border: '1px solid #93c5fd', borderRadius: '16px', padding: '4px 10px', fontSize: '0.8rem', fontWeight: 'bold', color: '#1e3a8a', cursor: 'pointer' },
+  songCardHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' },
+  searchField: { display: 'flex', flexDirection: 'column', gap: '4px' },
+  searchLabel: { fontSize: '0.78rem', fontWeight: 'bold', color: '#475569' },
   modalActions: { display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '15px' },
   cancelBtn: { padding: '8px 16px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' },
   submitBtn: { padding: '8px 16px', borderRadius: '6px', border: 'none', background: '#2563eb', color: '#fff', cursor: 'pointer', fontWeight: 'bold' }
