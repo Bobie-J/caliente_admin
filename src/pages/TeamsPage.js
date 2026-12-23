@@ -36,6 +36,7 @@ const TeamsPage = () => {
   // チーム基本情報 ＆ メンバー ＆ プロフィール
   const [teamName, setTeamName] = useState('');
   const [teamKana, setTeamKana] = useState('');
+  const [isKidsTeam, setIsKidsTeam] = useState(false);
   const [members, setMembers] = useState([createEmptyMember()]);
   const [profileText, setProfileText] = useState('');
 
@@ -67,7 +68,8 @@ const TeamsPage = () => {
             leaderName: inst.name || '',
             leaderKana: inst.kana || '',
             ...tData,
-            teamName: tData.teamName || tData.name || ''
+            teamName: tData.teamName || tData.name || '',
+            isKidsTeam: Boolean(tData.isKidsTeam)
           });
         });
       }
@@ -88,6 +90,7 @@ const TeamsPage = () => {
     setInstructorSearchKeyword('');
     setTeamName('');
     setTeamKana('');
+    setIsKidsTeam(false);
     setMembers([createEmptyMember()]);
     setProfileText('');
     setRegStep(1);
@@ -168,6 +171,7 @@ const TeamsPage = () => {
       const poolTeamData = {
         teamName: teamName.trim(),
         kana: teamKana.trim(),
+        isKidsTeam: Boolean(isKidsTeam),
         leaderLid: selectedLid,
         members: formattedMembers,
         memberCount: formattedMembers.length,
@@ -193,6 +197,7 @@ const TeamsPage = () => {
     setEditingTeam({
       ...team,
       teamName: team.teamName || team.name || '',
+      isKidsTeam: Boolean(team.isKidsTeam),
       members: (team.members || []).map((m) => ({
         name: m.name || '',
         kana: m.kana || '',
@@ -266,6 +271,7 @@ const TeamsPage = () => {
       await updateDoc(teamDocRef, {
         teamName: editingTeam.teamName.trim(),
         kana: (editingTeam.kana || '').trim(),
+        isKidsTeam: Boolean(editingTeam.isKidsTeam),
         members: formattedMembers,
         memberCount: formattedMembers.length,
         profileText: (editingTeam.profileText || '').trim(),
@@ -402,6 +408,17 @@ const TeamsPage = () => {
               </label>
             </div>
 
+            <div style={styles.kidsTeamBox}>
+              <label style={styles.checkboxLabel}>
+                <input
+                  type="checkbox"
+                  checked={isKidsTeam}
+                  onChange={(e) => setIsKidsTeam(e.target.checked)}
+                />
+                キッズチーム
+              </label>
+            </div>
+
             <div style={styles.footerActions}>
               <button type="button" onClick={() => setRegStep(0)} style={styles.cancelBtn}>
                 キャンセル
@@ -424,7 +441,10 @@ const TeamsPage = () => {
 
           <div style={styles.summaryBanner}>
             <div><strong>代表者:</strong> {selectedLid} / {selectedInstructorObj?.name}</div>
-            <div><strong>チーム名:</strong> {teamName}</div>
+            <div>
+              <strong>チーム名:</strong> {teamName}{' '}
+              {isKidsTeam && <span style={styles.kidsBadge}>キッズ</span>}
+            </div>
             <div><strong>メンバー数:</strong> {members.length} / {MAX_MEMBERS_LIMIT}名</div>
           </div>
 
@@ -630,7 +650,10 @@ const TeamsPage = () => {
                     <tr key={`${team.leaderLid}_${team.id}`} onClick={() => handleOpenEditModal(team)} style={styles.clickableRow}>
                       <td style={{ ...styles.td, fontWeight: 'bold', color: '#2563eb' }}>{team.leaderLid}</td>
                       <td style={styles.td}>{team.leaderName || '-'}</td>
-                      <td style={{ ...styles.td, fontWeight: 'bold' }}>{team.teamName || '-'}</td>
+                      <td style={{ ...styles.td, fontWeight: 'bold' }}>
+                        {team.teamName || '-'}
+                        {team.isKidsTeam && <span style={styles.kidsBadge}>キッズ</span>}
+                      </td>
                       <td style={styles.tdCenter}>{team.members?.length ?? team.memberCount ?? 0} 名</td>
                       <td style={styles.td}>
                         {(team.members || []).map((m) => m.name).join('、') || '-'}
@@ -681,6 +704,17 @@ const TeamsPage = () => {
                     onChange={(e) => setEditingTeam({ ...editingTeam, kana: e.target.value })}
                     style={styles.input}
                   />
+                </label>
+              </div>
+
+              <div style={styles.kidsTeamBox}>
+                <label style={styles.checkboxLabel}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingTeam.isKidsTeam)}
+                    onChange={(e) => setEditingTeam({ ...editingTeam, isKidsTeam: e.target.checked })}
+                  />
+                  キッズチーム
                 </label>
               </div>
 
@@ -818,6 +852,8 @@ const styles = {
   textarea: { padding: '10px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.9rem', fontFamily: 'sans-serif' },
   select: { padding: '10px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.95rem', backgroundColor: '#fff' },
   searchSelectBox: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', padding: '16px', borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '12px' },
+  kidsTeamBox: { backgroundColor: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', padding: '12px 14px' },
+  kidsBadge: { display: 'inline-block', marginLeft: '8px', padding: '2px 8px', borderRadius: '9999px', backgroundColor: '#fef3c7', color: '#b45309', border: '1px solid #fcd34d', fontSize: '0.72rem', fontWeight: 'bold', verticalAlign: 'middle' },
   summaryBanner: { display: 'flex', flexWrap: 'wrap', gap: '20px', padding: '12px 16px', backgroundColor: '#f1f5f9', borderRadius: '8px', fontSize: '0.9rem', color: '#1e293b', marginBottom: '18px' },
   rowInputs: { display: 'flex', gap: '14px', flexWrap: 'wrap' },
   memberSectionHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '10px', borderTop: '1px solid #e2e8f0' },
