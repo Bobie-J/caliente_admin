@@ -1,6 +1,57 @@
 import React, { useState, useEffect } from 'react';
 import { db } from '../config/firebase';
-import { collection, getDocs, doc, updateDoc, addDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, updateDoc, setDoc } from 'firebase/firestore';
+
+const parseLocalDate = (dateStr) => {
+  if (!dateStr) return null;
+  const s = String(dateStr).trim();
+  const match = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (match) {
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  const parsed = new Date(s);
+  if (Number.isNaN(parsed.getTime())) return null;
+  parsed.setHours(0, 0, 0, 0);
+  return parsed;
+};
+
+const calcCurrentAge = (birthDateStr) => {
+  const birth = parseLocalDate(birthDateStr);
+  if (!birth) return null;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  let age = today.getFullYear() - birth.getFullYear();
+  const monthDiff = today.getMonth() - birth.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getDate())) {
+    age -= 1;
+  }
+  return age;
+};
+
+// 18歳の誕生日を迎えている（満18歳以上）かどうかを判定
+const isAdultByBirthDate = (birthDateStr) => {
+  const age = calcCurrentAge(birthDateStr);
+  return age !== null && age >= 18;
+};
+
+// 表示・編集用に「18歳以上になっていたら自動でチェックを外す」正規化処理
+const normalizeUnder18State = (item) => {
+  const hasUnder18Flag = Boolean(item.isUnder18);
+  const birthDate = item.birthDate || '';
+  const adultReached = isAdultByBirthDate(birthDate);
+
+  return {
+    isUnder18: adultReached ? false : hasUnder18Flag,
+    birthDate,
+    guardianName: item.guardianName || '',
+    adultReached,
+    currentAge: calcCurrentAge(birthDate),
+  };
+};
+
+// 一般画面(nameKana)と管理画面(kana)のどちらからでもフリガナを取得
+const getInstructorKana = (inst) => inst?.nameKana || inst?.kana || '';
 
 const createEmptyNewInstructor = () => ({
   role: 'ZIN',
@@ -10,6 +61,11 @@ const createEmptyNewInstructor = () => ({
   email: '',
   memberNo: '',
   password: '',
+  isUnder18: false,
+  birthDate: '',
+  guardianName: '',
+  coreSystemChecked: false,
+  coreSystemCheckedAt: '',
 });
 
 const InstructorsPage = () => {
@@ -23,6 +79,8 @@ const InstructorsPage = () => {
     kana: '',
     email: '',
     memberNo: '',
+    under18: 'すべて',
+    coreSystem: 'すべて',
   });
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -40,6 +98,10 @@ const InstructorsPage = () => {
         id: d.id,
         ...d.data(),
       }));
+      // LID順に並べる
+      instructorList.sort((a, b) =>
+        String(a.lid || a.id).localeCompare(String(b.lid || b.id), 'ja', { numeric: true })
+      );
       setInstructors(instructorList);
     } catch (error) {
       console.error('代表者データ取得エラー:', error);
@@ -58,32 +120,42 @@ const InstructorsPage = () => {
   };
 
   const handleNewChange = (e) => {
-    const { name, value } = e.target;
-    setNewInstructor((prev) => ({
-      ...prev,
-      [name]: value,
-    }));
+    const { name, value, type, checked } = e.target;
+    setNewInstructor((prev) => {
+      const next = {
+        ...prev,
+        [name]: type === 'checkbox' ? checked : value,
+      };
+      if (name === 'birthDate' && isAdultByBirthDate(value)) {
+        next.isUnder18 = false;
+      }
+      if (name === 'isUnder18' && !checked) {
+        next.guardianName = '';
+      }
+      return next;
+    });
   };
 
+  // L00001 形式の連番LIDを発番
   const generateNextLid = (list) => {
-    const numericLids = list
-      .map((item) => String(item.lid || '').trim())
-      .filter((val) => /^\d+$/.test(val))
-      .map((val) => Number(val));
+    let maxNum = 0;
+    let padLen = 5;
 
-    if (numericLids.length > 0) {
-      const maxNum = Math.max(...numericLids);
-      const sampleStr = list
-        .map((item) => String(item.lid || '').trim())
-        .find((val) => Number(val) === maxNum);
-      const nextNumStr = String(maxNum + 1);
-      if (sampleStr && sampleStr.length > nextNumStr.length && sampleStr.startsWith('0')) {
-        return nextNumStr.padStart(sampleStr.length, '0');
-      }
-      return nextNumStr;
-    }
+    list.forEach((item) => {
+      const candidates = [String(item.lid || '').trim(), String(item.id || '').trim()];
+      candidates.forEach((val) => {
+        const match = val.match(/^L(\d+)$/i);
+        if (match) {
+          const num = Number(match[1]);
+          if (num > maxNum) {
+            maxNum = num;
+            padLen = Math.max(5, match[1].length);
+          }
+        }
+      });
+    });
 
-    return `LID_${Date.now()}`;
+    return `L${String(maxNum + 1).padStart(padLen, '0')}`;
   };
 
   const handleCreateInstructor = async (e) => {
@@ -96,6 +168,11 @@ const InstructorsPage = () => {
     const hasCustomPassword = trimmedPassword.length > 0;
     const assignedLid = generateNextLid(instructors);
     const todayStr = new Date().toISOString().split('T')[0];
+    const trimmedKana = (newInstructor.kana || '').trim();
+
+    const finalIsUnder18 = isAdultByBirthDate(newInstructor.birthDate)
+      ? false
+      : Boolean(newInstructor.isUnder18);
 
     try {
       setCreating(true);
@@ -105,9 +182,15 @@ const InstructorsPage = () => {
         role: newInstructor.role || 'ZIN',
         activityName: (newInstructor.activityName || '').trim(),
         name: newInstructor.name.trim(),
-        kana: (newInstructor.kana || '').trim(),
+        nameKana: trimmedKana,
+        kana: trimmedKana,
         email: (newInstructor.email || '').trim(),
         memberNo: (newInstructor.memberNo || '').trim(),
+        isUnder18: finalIsUnder18,
+        birthDate: newInstructor.birthDate || '',
+        guardianName: finalIsUnder18 ? (newInstructor.guardianName || '').trim() : '',
+        coreSystemChecked: Boolean(newInstructor.coreSystemChecked),
+        coreSystemCheckedAt: newInstructor.coreSystemChecked ? todayStr : '',
         createdAt: todayStr,
         updatedAt: todayStr,
         ...(hasCustomPassword
@@ -123,7 +206,8 @@ const InstructorsPage = () => {
             }),
       };
 
-      await addDoc(collection(db, 'instructors'), payload);
+      // ドキュメントIDも LID (例: L00012) と統一して保存
+      await setDoc(doc(db, 'instructors', assignedLid), payload);
 
       setIsAddModalOpen(false);
       setNewInstructor(createEmptyNewInstructor());
@@ -142,19 +226,36 @@ const InstructorsPage = () => {
   };
 
   const handleOpenEditModal = (inst) => {
+    const u18 = normalizeUnder18State(inst);
     setEditingInstructor({
       ...inst,
       role: inst.role || 'ZIN',
       activityName: inst.activityName || '',
+      kana: getInstructorKana(inst),
+      isUnder18: u18.isUnder18,
+      birthDate: u18.birthDate,
+      guardianName: u18.guardianName,
+      coreSystemChecked: Boolean(inst.coreSystemChecked),
+      coreSystemCheckedAt: inst.coreSystemCheckedAt || '',
     });
     setIsModalOpen(true);
   };
 
   const handleChange = (e) => {
-    const { name, value } = e.target;
-    setEditingInstructor({
-      ...editingInstructor,
-      [name]: value,
+    const { name, value, type, checked } = e.target;
+    setEditingInstructor((prev) => {
+      if (!prev) return prev;
+      const next = {
+        ...prev,
+        [name]: type === 'checkbox' ? checked : value,
+      };
+      if (name === 'birthDate' && isAdultByBirthDate(value)) {
+        next.isUnder18 = false;
+      }
+      if (name === 'isUnder18' && !checked) {
+        next.guardianName = '';
+      }
+      return next;
     });
   };
 
@@ -174,6 +275,8 @@ const InstructorsPage = () => {
       kana: '',
       email: '',
       memberNo: '',
+      under18: 'すべて',
+      coreSystem: 'すべて',
     });
   };
 
@@ -181,15 +284,38 @@ const InstructorsPage = () => {
     e.preventDefault();
     if (!editingInstructor.name) return alert('代表者名を入力してください');
 
+    const todayStr = new Date().toISOString().split('T')[0];
+    const trimmedKana = (editingInstructor.kana || '').trim();
+    const finalIsUnder18 = isAdultByBirthDate(editingInstructor.birthDate)
+      ? false
+      : Boolean(editingInstructor.isUnder18);
+
+    const prevChecked = Boolean(
+      instructors.find((i) => i.id === editingInstructor.id)?.coreSystemChecked
+    );
+    const nextChecked = Boolean(editingInstructor.coreSystemChecked);
+    const nextCheckedAt = nextChecked
+      ? prevChecked && editingInstructor.coreSystemCheckedAt
+        ? editingInstructor.coreSystemCheckedAt
+        : todayStr
+      : '';
+
     try {
       const docRef = doc(db, 'instructors', editingInstructor.id);
       await updateDoc(docRef, {
         activityName: editingInstructor.activityName || '',
         name: editingInstructor.name,
-        kana: editingInstructor.kana || '',
+        nameKana: trimmedKana,
+        kana: trimmedKana,
         email: editingInstructor.email || '',
         memberNo: editingInstructor.memberNo || '',
         role: editingInstructor.role || 'ZIN',
+        isUnder18: finalIsUnder18,
+        birthDate: editingInstructor.birthDate || '',
+        guardianName: finalIsUnder18 ? (editingInstructor.guardianName || '').trim() : '',
+        coreSystemChecked: nextChecked,
+        coreSystemCheckedAt: nextCheckedAt,
+        updatedAt: todayStr,
       });
 
       setIsModalOpen(false);
@@ -213,10 +339,19 @@ const InstructorsPage = () => {
   };
 
   const filteredInstructors = instructors.filter((inst) => {
+    const u18 = normalizeUnder18State(inst);
+    const kanaVal = getInstructorKana(inst);
+
     if (filters.role !== 'すべて') {
       const instRole = inst.role || 'ZIN';
       if (instRole !== filters.role) return false;
     }
+
+    if (filters.under18 === '18歳以下のみ' && !u18.isUnder18) return false;
+    if (filters.under18 === '一般のみ' && u18.isUnder18) return false;
+
+    if (filters.coreSystem === '照合済み' && !inst.coreSystemChecked) return false;
+    if (filters.coreSystem === '未照合' && inst.coreSystemChecked) return false;
 
     if (filters.activityName.trim() !== '') {
       const target = (inst.activityName || '').toLowerCase();
@@ -229,7 +364,7 @@ const InstructorsPage = () => {
     }
 
     if (filters.kana.trim() !== '') {
-      const target = (inst.kana || '').toLowerCase();
+      const target = kanaVal.toLowerCase();
       if (!target.includes(filters.kana.toLowerCase().trim())) return false;
     }
 
@@ -245,6 +380,12 @@ const InstructorsPage = () => {
 
     return true;
   });
+
+  const newInstAge = calcCurrentAge(newInstructor.birthDate);
+  const newInstIsAdult = newInstAge !== null && newInstAge >= 18;
+
+  const editInstAge = editingInstructor ? calcCurrentAge(editingInstructor.birthDate) : null;
+  const editInstIsAdult = editInstAge !== null && editInstAge >= 18;
 
   return (
     <div style={styles.container}>
@@ -277,13 +418,41 @@ const InstructorsPage = () => {
           </label>
 
           <label style={styles.filterLabel}>
+            基幹照合:
+            <select
+              name="coreSystem"
+              value={filters.coreSystem}
+              onChange={handleFilterChange}
+              style={styles.input}
+            >
+              <option value="すべて">すべて</option>
+              <option value="照合済み">照合済み</option>
+              <option value="未照合">未照合</option>
+            </select>
+          </label>
+
+          <label style={styles.filterLabel}>
+            18歳以下:
+            <select
+              name="under18"
+              value={filters.under18}
+              onChange={handleFilterChange}
+              style={styles.input}
+            >
+              <option value="すべて">すべて</option>
+              <option value="18歳以下のみ">18歳以下のみ</option>
+              <option value="一般のみ">一般のみ</option>
+            </select>
+          </label>
+
+          <label style={styles.filterLabel}>
             活動名:
             <input
               type="text"
               name="activityName"
               value={filters.activityName}
               onChange={handleFilterChange}
-              placeholder="例: スタジオネームなど"
+              placeholder="例: スタジオネーム"
               style={styles.input}
             />
           </label>
@@ -345,7 +514,7 @@ const InstructorsPage = () => {
             （登録総数: {instructors.length} 名）
           </span>
           <span style={{ fontSize: '0.85rem', color: '#64748b', marginLeft: '10px' }}>
-            （行をクリックすると編集できます）
+            （行をクリックすると編集・照合確認ができます）
           </span>
         </div>
 
@@ -358,6 +527,7 @@ const InstructorsPage = () => {
                 <th style={styles.th}>活動名</th>
                 <th style={styles.th}>代表者名</th>
                 <th style={styles.th}>ふりがな</th>
+                <th style={styles.th}>18歳以下</th>
                 <th style={styles.th}>Emailアドレス</th>
                 <th style={styles.th}>ZIN No</th>
                 <th style={styles.th}>登録日</th>
@@ -366,41 +536,66 @@ const InstructorsPage = () => {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="8" style={styles.emptyTd}>読み込み中...</td>
+                  <td colSpan="9" style={styles.emptyTd}>読み込み中...</td>
                 </tr>
               ) : filteredInstructors.length === 0 ? (
                 <tr>
-                  <td colSpan="8" style={styles.emptyTd}>
+                  <td colSpan="9" style={styles.emptyTd}>
                     条件に一致する代表者情報はありません。
                   </td>
                 </tr>
               ) : (
-                filteredInstructors.map((inst) => (
-                  <tr
-                    key={inst.id}
-                    onClick={() => handleOpenEditModal(inst)}
-                    style={styles.clickableRow}
-                  >
-                    <td style={{ ...styles.td, fontWeight: 'bold', color: '#2563eb' }}>{inst.lid}</td>
-                    <td style={styles.td}>
-                      <span style={getRoleBadgeStyle(inst.role)}>
-                        {inst.role || 'ZIN'}
-                      </span>
-                    </td>
-                    <td style={{ ...styles.td, color: '#475569' }}>{inst.activityName || '-'}</td>
-                    <td style={{ ...styles.td, fontWeight: 'bold' }}>{inst.name}</td>
-                    <td style={styles.td}>{inst.kana || '-'}</td>
-                    <td style={styles.td}>{inst.email || '-'}</td>
-                    <td style={styles.td}>{inst.memberNo || '-'}</td>
-                    <td style={styles.td}>{inst.createdAt || '-'}</td>
-                  </tr>
-                ))
+                filteredInstructors.map((inst) => {
+                  const u18 = normalizeUnder18State(inst);
+                  const displayKana = getInstructorKana(inst);
+                  return (
+                    <tr
+                      key={inst.id}
+                      onClick={() => handleOpenEditModal(inst)}
+                      style={styles.clickableRow}
+                    >
+                      <td style={{ ...styles.td, fontWeight: 'bold', color: '#2563eb' }}>
+                        {inst.lid || inst.id}
+                      </td>
+                      <td style={styles.td}>
+                        <span style={getRoleBadgeStyle(inst.role)}>
+                          {inst.role || 'ZIN'}
+                        </span>
+                      </td>
+                      <td style={{ ...styles.td, color: '#475569' }}>{inst.activityName || '-'}</td>
+                      <td style={{ ...styles.td, fontWeight: 'bold' }}>{inst.name}</td>
+                      <td style={styles.td}>{displayKana || '-'}</td>
+                      <td style={styles.td}>
+                        {u18.isUnder18 ? (
+                          <div>
+                            <span style={styles.under18Badge}>18歳以下</span>
+                            {u18.birthDate && (
+                              <div style={styles.subMetaText}>
+                                {u18.birthDate}（{u18.currentAge !== null ? `${u18.currentAge}歳` : ''}）
+                              </div>
+                            )}
+                          </div>
+                        ) : u18.adultReached && inst.isUnder18 ? (
+                          <span style={styles.autoReleasedBadge}>
+                            18歳到達（自動解除）
+                          </span>
+                        ) : (
+                          <span style={{ color: '#94a3b8' }}>-</span>
+                        )}
+                      </td>
+                      <td style={styles.td}>{inst.email || '-'}</td>
+                      <td style={styles.td}>{inst.memberNo || '-'}</td>
+                      <td style={styles.td}>{inst.createdAt || '-'}</td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
 
+      {/* --- 新規登録モーダル --- */}
       {isAddModalOpen && (
         <div style={styles.modalOverlay}>
           <div style={styles.modalContent}>
@@ -479,6 +674,72 @@ const InstructorsPage = () => {
                 />
               </label>
 
+              {/* 18歳以下設定ブロック */}
+              <div style={styles.sectionBox}>
+                <label style={styles.checkboxLabel}>
+                  <input
+                    type="checkbox"
+                    name="isUnder18"
+                    checked={newInstIsAdult ? false : Boolean(newInstructor.isUnder18)}
+                    disabled={newInstIsAdult}
+                    onChange={handleNewChange}
+                    style={styles.checkboxInput}
+                  />
+                  <span>18歳以下</span>
+                </label>
+
+                <label style={{ ...styles.label, marginTop: '8px' }}>
+                  生年月日:
+                  <input
+                    type="date"
+                    name="birthDate"
+                    value={newInstructor.birthDate}
+                    onChange={handleNewChange}
+                    style={styles.input}
+                  />
+                  {newInstAge !== null && (
+                    <span
+                      style={{
+                        fontSize: '0.78rem',
+                        color: newInstIsAdult ? '#64748b' : '#b45309',
+                        fontWeight: 'bold',
+                      }}
+                    >
+                      現在: 満{newInstAge}歳
+                      {newInstIsAdult ? '（18歳の誕生日を迎えているためチェックは自動で外れます）' : ''}
+                    </span>
+                  )}
+                </label>
+
+                {!newInstIsAdult && newInstructor.isUnder18 && (
+                  <label style={{ ...styles.label, marginTop: '8px' }}>
+                    保護者名:
+                    <input
+                      type="text"
+                      name="guardianName"
+                      value={newInstructor.guardianName}
+                      onChange={handleNewChange}
+                      placeholder="保護者のお名前"
+                      style={styles.input}
+                    />
+                  </label>
+                )}
+              </div>
+
+              {/* 基幹システム照合確認ブロック */}
+              <div style={styles.coreCheckBox}>
+                <label style={styles.checkboxLabel}>
+                  <input
+                    type="checkbox"
+                    name="coreSystemChecked"
+                    checked={Boolean(newInstructor.coreSystemChecked)}
+                    onChange={handleNewChange}
+                    style={styles.checkboxInput}
+                  />
+                  <span>管理者が基幹システムと照合して確認済み</span>
+                </label>
+              </div>
+
               <label style={styles.label}>
                 パスワード（任意）:
                 <input
@@ -512,18 +773,19 @@ const InstructorsPage = () => {
         </div>
       )}
 
+      {/* --- 編集モーダル --- */}
       {isModalOpen && editingInstructor && (
         <div style={styles.modalOverlay}>
           <div style={styles.modalContent}>
             <h2 style={{ marginTop: 0, marginBottom: '15px', fontSize: '1.25rem', color: '#0f172a' }}>
-              代表者情報の編集 ({editingInstructor.lid})
+              代表者情報の編集 ({editingInstructor.lid || editingInstructor.id})
             </h2>
             <form onSubmit={handleSave} style={styles.form}>
               <label style={styles.label}>
                 LID (変更不可):
                 <input
                   type="text"
-                  value={editingInstructor.lid}
+                  value={editingInstructor.lid || editingInstructor.id}
                   disabled
                   style={{ ...styles.input, backgroundColor: '#f1f5f9', color: '#64748b' }}
                 />
@@ -600,6 +862,77 @@ const InstructorsPage = () => {
                 />
               </label>
 
+              {/* 18歳以下設定ブロック */}
+              <div style={styles.sectionBox}>
+                <label style={styles.checkboxLabel}>
+                  <input
+                    type="checkbox"
+                    name="isUnder18"
+                    checked={editInstIsAdult ? false : Boolean(editingInstructor.isUnder18)}
+                    disabled={editInstIsAdult}
+                    onChange={handleChange}
+                    style={styles.checkboxInput}
+                  />
+                  <span>18歳以下</span>
+                </label>
+
+                <label style={{ ...styles.label, marginTop: '8px' }}>
+                  生年月日:
+                  <input
+                    type="date"
+                    name="birthDate"
+                    value={editingInstructor.birthDate || ''}
+                    onChange={handleChange}
+                    style={styles.input}
+                  />
+                  {editInstAge !== null && (
+                    <span
+                      style={{
+                        fontSize: '0.78rem',
+                        color: editInstIsAdult ? '#64748b' : '#b45309',
+                        fontWeight: 'bold',
+                      }}
+                    >
+                      現在: 満{editInstAge}歳
+                      {editInstIsAdult ? '（18歳の誕生日を迎えているためチェックは自動で外れます）' : ''}
+                    </span>
+                  )}
+                </label>
+
+                {!editInstIsAdult && editingInstructor.isUnder18 && (
+                  <label style={{ ...styles.label, marginTop: '8px' }}>
+                    保護者名:
+                    <input
+                      type="text"
+                      name="guardianName"
+                      value={editingInstructor.guardianName || ''}
+                      onChange={handleChange}
+                      placeholder="保護者のお名前"
+                      style={styles.input}
+                    />
+                  </label>
+                )}
+              </div>
+
+              {/* 基幹システム照合確認ブロック */}
+              <div style={styles.coreCheckBox}>
+                <label style={styles.checkboxLabel}>
+                  <input
+                    type="checkbox"
+                    name="coreSystemChecked"
+                    checked={Boolean(editingInstructor.coreSystemChecked)}
+                    onChange={handleChange}
+                    style={styles.checkboxInput}
+                  />
+                  <span>管理者が基幹システムと照合して確認済み</span>
+                </label>
+                {editingInstructor.coreSystemChecked && editingInstructor.coreSystemCheckedAt && (
+                  <div style={{ fontSize: '0.78rem', color: '#15803d', marginTop: '4px' }}>
+                    照合確認日: {editingInstructor.coreSystemCheckedAt}
+                  </div>
+                )}
+              </div>
+
               <div style={styles.modalActions}>
                 <button
                   type="button"
@@ -622,10 +955,14 @@ const InstructorsPage = () => {
 
 const styles = {
   container: {
-    padding: '20px 30px',
+    width: '100%',
+    maxWidth: '100%',
+    boxSizing: 'border-box',
+    padding: '20px',
     backgroundColor: '#f8fafc',
     minHeight: '100vh',
     fontFamily: 'sans-serif',
+    overflowX: 'hidden',
   },
   headerRow: {
     display: 'flex',
@@ -633,10 +970,10 @@ const styles = {
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: '12px',
-    marginBottom: '20px',
+    marginBottom: '16px',
   },
   title: {
-    fontSize: '1.6rem',
+    fontSize: '1.5rem',
     fontWeight: 'bold',
     color: '#0f172a',
     margin: 0,
@@ -650,20 +987,25 @@ const styles = {
     cursor: 'pointer',
     fontWeight: 'bold',
     fontSize: '0.9rem',
+    whiteSpace: 'nowrap',
   },
   filterCard: {
     background: '#ffffff',
     borderRadius: '12px',
     border: '1px solid #e2e8f0',
-    padding: '20px',
-    marginBottom: '20px',
+    padding: '16px 20px',
+    marginBottom: '16px',
     boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
+    boxSizing: 'border-box',
+    width: '100%',
   },
   filterHeader: {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: '15px',
+    marginBottom: '12px',
+    flexWrap: 'wrap',
+    gap: '8px',
   },
   clearBtn: {
     padding: '4px 10px',
@@ -676,28 +1018,35 @@ const styles = {
   },
   filterGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
-    gap: '12px',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+    gap: '10px',
+    width: '100%',
   },
   filterLabel: {
     display: 'flex',
     flexDirection: 'column',
     gap: '4px',
-    fontSize: '0.82rem',
+    fontSize: '0.8rem',
     color: '#475569',
     fontWeight: 'bold',
+    minWidth: 0,
   },
   card: {
     background: '#ffffff',
     borderRadius: '12px',
     border: '1px solid #e2e8f0',
-    padding: '24px',
+    padding: '20px',
     boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
+    boxSizing: 'border-box',
+    width: '100%',
   },
   countInfo: {
-    fontSize: '1.05rem',
+    fontSize: '1rem',
     color: '#1e293b',
-    marginBottom: '16px',
+    marginBottom: '14px',
+    flexWrap: 'wrap',
+    display: 'flex',
+    alignItems: 'center',
   },
   tableWrapper: {
     width: '100%',
@@ -707,12 +1056,12 @@ const styles = {
     width: '100%',
     borderCollapse: 'collapse',
     textAlign: 'left',
-    fontSize: '0.88rem',
+    fontSize: '0.85rem',
   },
   th: {
     backgroundColor: '#f6b179',
     color: '#1e293b',
-    padding: '12px 14px',
+    padding: '10px 12px',
     fontWeight: 'bold',
     whiteSpace: 'nowrap',
   },
@@ -721,16 +1070,68 @@ const styles = {
     transition: 'background-color 0.15s ease',
   },
   td: {
-    padding: '14px',
+    padding: '12px',
     color: '#334155',
     whiteSpace: 'nowrap',
+    borderBottom: '1px solid #f1f5f9',
   },
   badge: {
     display: 'inline-block',
-    padding: '4px 10px',
+    padding: '3px 9px',
     borderRadius: '9999px',
-    fontSize: '0.78rem',
+    fontSize: '0.76rem',
     fontWeight: 'bold',
+  },
+  under18Badge: {
+    display: 'inline-block',
+    backgroundColor: '#fef3c7',
+    color: '#b45309',
+    border: '1px solid #fcd34d',
+    padding: '2px 8px',
+    borderRadius: '9999px',
+    fontSize: '0.72rem',
+    fontWeight: 'bold',
+  },
+  autoReleasedBadge: {
+    display: 'inline-block',
+    backgroundColor: '#f1f5f9',
+    color: '#64748b',
+    border: '1px solid #cbd5e1',
+    padding: '2px 8px',
+    borderRadius: '9999px',
+    fontSize: '0.72rem',
+    fontWeight: 'bold',
+  },
+  checkboxLabel: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    fontSize: '0.88rem',
+    fontWeight: 'bold',
+    color: '#1e293b',
+    cursor: 'pointer',
+  },
+  checkboxInput: {
+    width: '16px',
+    height: '16px',
+    cursor: 'pointer',
+  },
+  subMetaText: {
+    fontSize: '0.72rem',
+    color: '#64748b',
+    marginTop: '2px',
+  },
+  sectionBox: {
+    backgroundColor: '#f8fafc',
+    border: '1px solid #e2e8f0',
+    borderRadius: '8px',
+    padding: '12px',
+  },
+  coreCheckBox: {
+    backgroundColor: '#f0fdf4',
+    border: '1px solid #86efac',
+    borderRadius: '8px',
+    padding: '12px',
   },
   emptyTd: {
     padding: '40px',
@@ -775,11 +1176,13 @@ const styles = {
     fontWeight: 'bold',
   },
   input: {
-    padding: '8px 12px',
+    width: '100%',
+    boxSizing: 'border-box',
+    padding: '7px 10px',
     borderRadius: '6px',
     border: '1px solid #cbd5e1',
     fontWeight: 'normal',
-    fontSize: '0.9rem',
+    fontSize: '0.88rem',
     backgroundColor: '#ffffff',
   },
   helperText: {

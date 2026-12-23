@@ -61,27 +61,30 @@ const calcAgeOnDate = (birthDateStr, referenceDateStr) => {
   return age;
 };
 
-const createEmptyMember = () => ({
+const createEmptyMember = (isUnder18Default = false) => ({
   memberNo: '',
   name: '',
   kana: '',
-  isUnder18: false,
+  isUnder18: isUnder18Default,
   birthDate: '',
   guardianName: ''
 });
 
-const createMembersByCount = (count) => {
+const createMembersByCount = (count, isUnder18Default = false) => {
   const safeCount = Math.max(1, Number(count) || 1);
-  return Array.from({ length: safeCount }, () => createEmptyMember());
+  return Array.from({ length: safeCount }, () => createEmptyMember(isUnder18Default));
 };
 
-const getEventMemberLimits = (ev) => {
+const getEventMemberLimits = (ev, isKidsTeam = false) => {
   const minRaw = Number(ev?.minMembers);
   const maxRaw = Number(ev?.maxMembers);
-  const minMembers = Number.isFinite(minRaw) && minRaw >= 0 ? Math.floor(minRaw) : 1;
-  const maxMembers =
-    Number.isFinite(maxRaw) && maxRaw >= minMembers ? Math.floor(maxRaw) : 15;
-  return { minMembers, maxMembers };
+  const baseMin = Number.isFinite(minRaw) && minRaw >= 0 ? Math.floor(minRaw) : 1;
+  const baseMax =
+    Number.isFinite(maxRaw) && maxRaw >= baseMin ? Math.floor(maxRaw) : 15;
+  // キッズチームは代表者を人数に含めないため、メンバー枠を +1 する
+  return isKidsTeam
+    ? { minMembers: baseMin + 1, maxMembers: baseMax + 1 }
+    : { minMembers: baseMin, maxMembers: baseMax };
 };
 
 const createEmptySongInput = () => ({
@@ -193,7 +196,6 @@ const EventDetailPage = () => {
 
   const [isAddTeamModalOpen, setIsAddTeamModalOpen] = useState(false);
   const [instructors, setInstructors] = useState([]);
-  // 将来的に選択式へ戻す可能性があるため songs 取得・保持は継続
   const [songs, setSongs] = useState([]);
   const [instructorTemplates, setInstructorTemplates] = useState([]);
 
@@ -203,6 +205,7 @@ const EventDetailPage = () => {
 
   const [teamName, setTeamName] = useState('');
   const [teamKana, setTeamKana] = useState('');
+  const [isKidsTeam, setIsKidsTeam] = useState(false);
   const [members, setMembers] = useState([createEmptyMember()]);
   const [profileText, setProfileText] = useState('');
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
@@ -278,7 +281,8 @@ const EventDetailPage = () => {
     fetchTemplates();
   }, [selectedLid]);
 
-  const { minMembers, maxMembers } = getEventMemberLimits(eventData);
+  const { minMembers, maxMembers } = getEventMemberLimits(eventData, isKidsTeam);
+  const editLimits = getEventMemberLimits(eventData, Boolean(editingTeam?.isKidsTeam));
   const eventDateStr = eventData?.eventDate || eventData?.date || '';
   const selectedLeaderObj = instructors.find((i) => (i.lid || i.id) === selectedLid);
 
@@ -533,12 +537,30 @@ const EventDetailPage = () => {
     }
   };
 
+  const handleToggleAddKidsTeam = (checked) => {
+    setIsKidsTeam(checked);
+    const nextLimits = getEventMemberLimits(eventData, checked);
+    setMembers((prev) => {
+      let next = checked ? prev.map((m) => ({ ...m, isUnder18: true })) : [...prev];
+      if (next.length < nextLimits.minMembers) {
+        const padCount = nextLimits.minMembers - next.length;
+        next = [
+          ...next,
+          ...Array.from({ length: padCount }, () => createEmptyMember(checked))
+        ];
+      }
+      return next;
+    });
+  };
+
   const clearTeamAndMembers = () => {
     setSelectedTemplateId('');
     setTeamName('');
     setTeamKana('');
+    setIsKidsTeam(false);
     setProfileText('');
-    setMembers(createMembersByCount(minMembers));
+    const baseLimits = getEventMemberLimits(eventData, false);
+    setMembers(createMembersByCount(baseLimits.minMembers));
   };
 
   const handleSelectTemplate = (e) => {
@@ -549,8 +571,13 @@ const EventDetailPage = () => {
     }
 
     setSelectedTemplateId(tId);
+    setSaveAsTemplate(false);
     const targetT = instructorTemplates.find((t) => t.id === tId);
     if (!targetT) return;
+
+    const templateIsKids = Boolean(targetT.isKidsTeam);
+    setIsKidsTeam(templateIsKids);
+    const nextLimits = getEventMemberLimits(eventData, templateIsKids);
 
     setTeamName(targetT.teamName || targetT.name || '');
     setTeamKana(targetT.kana || '');
@@ -561,31 +588,35 @@ const EventDetailPage = () => {
         memberNo: m.memberNo || '',
         name: m.name || '',
         kana: m.kana || '',
-        isUnder18: Boolean(m.isUnder18),
+        isUnder18: templateIsKids ? true : Boolean(m.isUnder18),
         birthDate: m.birthDate || '',
         guardianName: m.guardianName || ''
       }));
 
-      if (mappedMembers.length > maxMembers) {
-        const overCount = mappedMembers.length - maxMembers;
+      if (mappedMembers.length > nextLimits.maxMembers) {
+        const overCount = mappedMembers.length - nextLimits.maxMembers;
         alert(`人数がオーバーしています。${overCount}名、登録を解除してください。`);
       }
 
-      if (mappedMembers.length < minMembers) {
-        const padCount = minMembers - mappedMembers.length;
+      if (mappedMembers.length < nextLimits.minMembers) {
+        const padCount = nextLimits.minMembers - mappedMembers.length;
         setMembers([
           ...mappedMembers,
-          ...Array.from({ length: padCount }, () => createEmptyMember())
+          ...Array.from({ length: padCount }, () => createEmptyMember(templateIsKids))
         ]);
       } else {
         setMembers(mappedMembers);
       }
     } else {
-      setMembers(createMembersByCount(minMembers));
+      setMembers(createMembersByCount(nextLimits.minMembers, templateIsKids));
     }
   };
 
   const handleMemberChange = (index, field, value) => {
+    if (isKidsTeam && field === 'isUnder18' && !value) {
+      alert('キッズチームは、代表者を除くメンバー全員が18歳以下である必要があります。');
+      return;
+    }
     const updated = [...members];
     updated[index] = { ...updated[index], [field]: value };
     if (field === 'isUnder18' && !value) {
@@ -597,7 +628,7 @@ const EventDetailPage = () => {
 
   const handleAddMemberRow = () => {
     if (members.length >= maxMembers) return;
-    setMembers((prev) => [...prev, createEmptyMember()]);
+    setMembers((prev) => [...prev, createEmptyMember(isKidsTeam)]);
   };
 
   const handleRemoveMemberRow = (index) => {
@@ -611,9 +642,12 @@ const EventDetailPage = () => {
     const d1 = findDetail(1);
     const d2 = findDetail(2);
     const d3 = findDetail(3);
+    const teamIsKids = Boolean(team.isKidsTeam);
+    const teamLimits = getEventMemberLimits(eventData, teamIsKids);
 
     setEditingTeam({
       ...team,
+      isKidsTeam: teamIsKids,
       teamName: team.teamName || team.name || '',
       kana: team.kana || '',
       profileText: String(team.profileText || '').slice(0, 150),
@@ -625,11 +659,11 @@ const EventDetailPage = () => {
               memberNo: m.memberNo || '',
               name: m.name || '',
               kana: m.kana || '',
-              isUnder18: Boolean(m.isUnder18),
+              isUnder18: teamIsKids ? true : Boolean(m.isUnder18),
               birthDate: m.birthDate || '',
               guardianName: m.guardianName || ''
             }))
-          : createMembersByCount(minMembers)
+          : createMembersByCount(teamLimits.minMembers, teamIsKids)
     });
 
     setEditSong1({
@@ -652,7 +686,29 @@ const EventDetailPage = () => {
     });
   };
 
+  const handleToggleEditKidsTeam = (checked) => {
+    setEditingTeam((prev) => {
+      if (!prev) return prev;
+      const nextLimits = getEventMemberLimits(eventData, checked);
+      let nextMembers = checked
+        ? prev.members.map((m) => ({ ...m, isUnder18: true }))
+        : [...prev.members];
+      if (nextMembers.length < nextLimits.minMembers) {
+        const padCount = nextLimits.minMembers - nextMembers.length;
+        nextMembers = [
+          ...nextMembers,
+          ...Array.from({ length: padCount }, () => createEmptyMember(checked))
+        ];
+      }
+      return { ...prev, isKidsTeam: checked, members: nextMembers };
+    });
+  };
+
   const handleEditTeamMemberChange = (index, field, value) => {
+    if (editingTeam?.isKidsTeam && field === 'isUnder18' && !value) {
+      alert('キッズチームは、代表者を除くメンバー全員が18歳以下である必要があります。');
+      return;
+    }
     setEditingTeam((prev) => {
       if (!prev) return prev;
       const updated = [...prev.members];
@@ -667,16 +723,16 @@ const EventDetailPage = () => {
 
   const handleAddEditTeamMember = () => {
     if (!editingTeam) return;
-    if (editingTeam.members.length >= maxMembers) return;
+    if (editingTeam.members.length >= editLimits.maxMembers) return;
     setEditingTeam({
       ...editingTeam,
-      members: [...editingTeam.members, createEmptyMember()]
+      members: [...editingTeam.members, createEmptyMember(Boolean(editingTeam.isKidsTeam))]
     });
   };
 
   const handleRemoveEditTeamMember = (index) => {
     if (!editingTeam) return;
-    if (editingTeam.members.length <= Math.max(1, minMembers)) return;
+    if (editingTeam.members.length <= Math.max(1, editLimits.minMembers)) return;
     setEditingTeam({
       ...editingTeam,
       members: editingTeam.members.filter((_, idx) => idx !== index)
@@ -693,14 +749,18 @@ const EventDetailPage = () => {
     }
 
     const validMembers = editingTeam.members.filter((m) => (m.name || '').trim());
-    if (validMembers.length < minMembers) {
+    if (validMembers.length < editLimits.minMembers) {
       return alert(
-        `代表者を除くメンバーは最低${minMembers}名以上の入力が必要です（現在 ${validMembers.length}名）。`
+        `代表者を除くメンバーは最低${editLimits.minMembers}名以上の入力が必要です（現在 ${validMembers.length}名）。`
       );
     }
-    if (validMembers.length > maxMembers) {
-      const overCount = validMembers.length - maxMembers;
+    if (validMembers.length > editLimits.maxMembers) {
+      const overCount = validMembers.length - editLimits.maxMembers;
       return alert(`人数がオーバーしています。${overCount}名、登録を解除してください。`);
+    }
+
+    if (editingTeam.isKidsTeam && validMembers.some((m) => !m.isUnder18)) {
+      return alert('キッズチームの場合、代表者を除くメンバー全員が18歳以下である必要があります。');
     }
 
     for (let i = 0; i < validMembers.length; i++) {
@@ -781,6 +841,7 @@ const EventDetailPage = () => {
         teamName: trimmedTeamName,
         name: trimmedTeamName,
         kana: (editingTeam.kana || '').trim(),
+        isKidsTeam: Boolean(editingTeam.isKidsTeam),
         profileText: (editingTeam.profileText || '').trim().slice(0, 150),
         members: formattedMembers,
         memberCount: formattedMembers.length,
@@ -903,7 +964,9 @@ const EventDetailPage = () => {
     setSelectedTemplateId('');
     setTeamName('');
     setTeamKana('');
-    setMembers(createMembersByCount(minMembers));
+    setIsKidsTeam(false);
+    const baseLimits = getEventMemberLimits(eventData, false);
+    setMembers(createMembersByCount(baseLimits.minMembers));
     setProfileText('');
     setSaveAsTemplate(false);
     setSong1(createEmptySongInput());
@@ -932,6 +995,10 @@ const EventDetailPage = () => {
     if (validMembers.length > maxMembers) {
       const overCount = validMembers.length - maxMembers;
       return alert(`人数がオーバーしています。${overCount}名、登録を解除してください。`);
+    }
+
+    if (isKidsTeam && validMembers.some((m) => !m.isUnder18)) {
+      return alert('キッズチームの場合、代表者を除くメンバー全員が18歳以下である必要があります。');
     }
 
     for (let i = 0; i < validMembers.length; i++) {
@@ -1029,6 +1096,7 @@ const EventDetailPage = () => {
         leaderKana: leaderObj?.kana || '',
         leaderMemberNo: leaderObj?.memberNo || leaderObj?.zinNo || '',
         leaderEmail: leaderObj?.email || '',
+        isKidsTeam: Boolean(isKidsTeam),
         teamName: trimmedTeamName,
         name: trimmedTeamName,
         kana: teamKana.trim(),
@@ -1072,6 +1140,7 @@ const EventDetailPage = () => {
           teamName: trimmedTeamName,
           kana: teamKana.trim(),
           leaderLid: selectedLid,
+          isKidsTeam: Boolean(isKidsTeam),
           members: formattedMembers,
           memberCount: formattedMembers.length,
           profileText: profileText.trim().slice(0, 150),
@@ -1129,7 +1198,7 @@ const EventDetailPage = () => {
   }
 
   const canAddMoreMembers = members.length < maxMembers;
-  const canAddMoreEditMembers = editingTeam ? editingTeam.members.length < maxMembers : false;
+  const canAddMoreEditMembers = editingTeam ? editingTeam.members.length < editLimits.maxMembers : false;
 
   return (
     <div style={styles.container} data-songs-count={songs.length}>
@@ -1351,6 +1420,12 @@ const EventDetailPage = () => {
                 displayedTeams.map((team) => {
                   const displayTeamName = team.teamName || team.name || '-';
                   const isChecked = selectedTeamIds.includes(team.id);
+                  const memberOnlyCount = Number.isFinite(Number(team.memberCount))
+                    ? Number(team.memberCount)
+                    : Array.isArray(team.members)
+                    ? team.members.length
+                    : 0;
+                  const displayPeopleCount = team.isKidsTeam ? memberOnlyCount : memberOnlyCount + 1;
                   const matchedMembers =
                     normalizedTeamSearchKw
                       ? (team.members || []).filter(
@@ -1386,6 +1461,11 @@ const EventDetailPage = () => {
                       <td style={{ ...styles.td, fontWeight: 'bold' }}>
                         <div>
                           {displayTeamName}
+                          {team.isKidsTeam && (
+                            <span style={styles.kidsBadge} title="キッズチーム（代表者は人数外・全員18歳以下）">
+                              キッズ
+                            </span>
+                          )}
                           {team.hasUnder18 && (
                             <span style={styles.under18Badge} title="18歳以下のメンバーが在籍しています">
                               ⚠️ 18歳以下有
@@ -1400,11 +1480,10 @@ const EventDetailPage = () => {
                       </td>
                       <td style={styles.td}>{team.leaderName || '-'}</td>
                       <td style={styles.tdCenter}>
-                        {(Number.isFinite(Number(team.memberCount))
-                          ? Number(team.memberCount)
-                          : Array.isArray(team.members)
-                          ? team.members.length
-                          : 0) + 1}
+                        {displayPeopleCount}
+                        {team.isKidsTeam && (
+                          <div style={{ fontSize: '0.7rem', color: '#64748b' }}>※代表者外</div>
+                        )}
                       </td>
                       <td style={styles.td}>
                         1: {team.requestedSong1 || '-'}<br />
@@ -1493,6 +1572,17 @@ const EventDetailPage = () => {
                 </label>
               </div>
 
+              <div style={styles.kidsTeamBox}>
+                <label style={{ fontSize: '0.86rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', color: '#1e3a8a' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingTeam.isKidsTeam)}
+                    onChange={(e) => handleToggleEditKidsTeam(e.target.checked)}
+                  />
+                  <span>キッズチーム（代表者を除き、メンバー全員が18歳以下のチーム）</span>
+                </label>
+              </div>
+
               <label style={styles.label}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span>チーム紹介・PR文（最大150文字）</span>
@@ -1518,10 +1608,13 @@ const EventDetailPage = () => {
               <div style={styles.memberSectionHeader}>
                 <div>
                   <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#1e293b' }}>
-                    メンバー情報（計 {editingTeam.members.length + 1}名：代表者 + メンバー {editingTeam.members.length}名）
+                    {editingTeam.isKidsTeam
+                      ? `メンバー情報（計 ${editingTeam.members.length}名：キッズメンバー ${editingTeam.members.length}名 ※代表者は人数外）`
+                      : `メンバー情報（計 ${editingTeam.members.length + 1}名：代表者 + メンバー ${editingTeam.members.length}名）`}
                   </h3>
                   <div style={styles.memberNoteText}>
-                    ※代表者を除く、{minMembers}名 ～ {maxMembers}名 のメンバーを入力してください。
+                    ※代表者を除く、{editLimits.minMembers}名 ～ {editLimits.maxMembers}名 のメンバーを入力してください。
+                    {editingTeam.isKidsTeam && '（全員18歳以下必須）'}
                   </div>
                 </div>
                 <button
@@ -1535,19 +1628,21 @@ const EventDetailPage = () => {
                 >
                   {canAddMoreEditMembers
                     ? '+ メンバーを追加'
-                    : `上限に達しました（最大${maxMembers}名）`}
+                    : `上限に達しました（最大${editLimits.maxMembers}名）`}
                 </button>
               </div>
 
-              {editingTeam.members.length > maxMembers && (
+              {editingTeam.members.length > editLimits.maxMembers && (
                 <div style={styles.overWarningBox}>
-                  人数がオーバーしています。{editingTeam.members.length - maxMembers}名、登録を解除してください。
+                  人数がオーバーしています。{editingTeam.members.length - editLimits.maxMembers}名、登録を解除してください。
                 </div>
               )}
 
               <div style={{ maxHeight: '280px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div style={styles.leaderMemberCard}>
-                  <strong style={{ fontSize: '0.82rem', color: '#9a3412' }}>メンバー 1（代表者）</strong>
+                  <strong style={{ fontSize: '0.82rem', color: '#9a3412' }}>
+                    メンバー 1（代表者）{editingTeam.isKidsTeam ? ' ※人数・請求対象外' : ''}
+                  </strong>
                   <div style={{ fontSize: '0.88rem', color: '#1e293b', marginTop: '2px' }}>
                     {editingTeam.leaderMemberNo ? `ZIN No: ${editingTeam.leaderMemberNo} / ` : ''}
                     <strong>{editingTeam.leaderName || '（代表者名未設定）'}</strong>
@@ -1557,7 +1652,7 @@ const EventDetailPage = () => {
 
                 {editingTeam.members.map((m, idx) => {
                   const calculatedAge = m.birthDate ? calcAgeOnDate(m.birthDate, eventDateStr) : null;
-                  const canRemove = editingTeam.members.length > Math.max(1, minMembers);
+                  const canRemove = editingTeam.members.length > Math.max(1, editLimits.minMembers);
                   return (
                     <div key={idx} style={styles.memberCardMini}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
@@ -1602,9 +1697,13 @@ const EventDetailPage = () => {
                           <input
                             type="checkbox"
                             checked={Boolean(m.isUnder18)}
+                            disabled={Boolean(editingTeam.isKidsTeam)}
                             onChange={(e) => handleEditTeamMemberChange(idx, 'isUnder18', e.target.checked)}
                           />
-                          <span>18歳以下（イベント当日{eventDateStr ? ` ${eventDateStr} ` : ''}時点で18歳以下）</span>
+                          <span>
+                            18歳以下（イベント当日{eventDateStr ? ` ${eventDateStr} ` : ''}時点で18歳以下）
+                            {editingTeam.isKidsTeam && ' ※キッズチーム必須'}
+                          </span>
                         </label>
                         {m.isUnder18 && (
                           <div style={styles.minorDetailBox}>
@@ -1750,7 +1849,7 @@ const EventDetailPage = () => {
                       <option value="">-- 手入力（選択解除で入力内容をリセット） --</option>
                       {instructorTemplates.map((t) => (
                         <option key={t.id} value={t.id}>
-                          {t.teamName || t.name}（メンバー {t.members?.length || 0}名）
+                          {t.isKidsTeam ? '[キッズ] ' : ''}{t.teamName || t.name}（メンバー {t.members?.length || 0}名）
                         </option>
                       ))}
                     </select>
@@ -1789,6 +1888,17 @@ const EventDetailPage = () => {
                 </label>
               </div>
 
+              <div style={styles.kidsTeamBox}>
+                <label style={{ fontSize: '0.86rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', color: '#1e3a8a' }}>
+                  <input
+                    type="checkbox"
+                    checked={isKidsTeam}
+                    onChange={(e) => handleToggleAddKidsTeam(e.target.checked)}
+                  />
+                  <span>キッズチーム（代表者を除き、メンバー全員が18歳以下のチーム）</span>
+                </label>
+              </div>
+
               <label style={styles.label}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span>チーム紹介・PR文（最大150文字）</span>
@@ -1820,10 +1930,13 @@ const EventDetailPage = () => {
               <div style={styles.memberSectionHeader}>
                 <div>
                   <h3 style={{ margin: 0, fontSize: '0.95rem', color: '#1e293b' }}>
-                    メンバー情報（計 {members.length + 1}名：代表者 + メンバー {members.length}名）
+                    {isKidsTeam
+                      ? `メンバー情報（計 ${members.length}名：キッズメンバー ${members.length}名 ※代表者は人数外）`
+                      : `メンバー情報（計 ${members.length + 1}名：代表者 + メンバー ${members.length}名）`}
                   </h3>
                   <div style={styles.memberNoteText}>
                     ※代表者を除く、{minMembers}名 ～ {maxMembers}名 のメンバーを入力してください。
+                    {isKidsTeam && '（全員18歳以下必須）'}
                   </div>
                 </div>
                 <button
@@ -1849,7 +1962,9 @@ const EventDetailPage = () => {
 
               <div style={{ maxHeight: '280px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div style={styles.leaderMemberCard}>
-                  <strong style={{ fontSize: '0.82rem', color: '#9a3412' }}>メンバー 1（代表者）</strong>
+                  <strong style={{ fontSize: '0.82rem', color: '#9a3412' }}>
+                    メンバー 1（代表者）{isKidsTeam ? ' ※人数・請求対象外' : ''}
+                  </strong>
                   <div style={{ fontSize: '0.88rem', color: '#1e293b', marginTop: '2px' }}>
                     {selectedLeaderObj ? (
                       <>
@@ -1912,9 +2027,13 @@ const EventDetailPage = () => {
                           <input
                             type="checkbox"
                             checked={Boolean(m.isUnder18)}
+                            disabled={isKidsTeam}
                             onChange={(e) => handleMemberChange(idx, 'isUnder18', e.target.checked)}
                           />
-                          <span>18歳以下（イベント当日{eventDateStr ? ` ${eventDateStr} ` : ''}時点で18歳以下）</span>
+                          <span>
+                            18歳以下（イベント当日{eventDateStr ? ` ${eventDateStr} ` : ''}時点で18歳以下）
+                            {isKidsTeam && ' ※キッズチーム必須'}
+                          </span>
                         </label>
                         {m.isUnder18 && (
                           <div style={styles.minorDetailBox}>
@@ -2086,7 +2205,7 @@ const EventDetailPage = () => {
                     <input type="number" name="maxMembers" value={editFormData.maxMembers} onChange={handleEditChange} min="1" style={styles.input} />
                   </label>
                 </div>
-                <div style={styles.memberNoteText}>※代表者は除く</div>
+                <div style={styles.memberNoteText}>※代表者は除く（キッズチームは自動で+1名枠になります）</div>
               </div>
 
               <div style={styles.modalActions}>
@@ -2203,6 +2322,8 @@ const styles = {
   tdCenter: { padding: '14px', color: '#334155', textAlign: 'center', whiteSpace: 'nowrap' },
   emptyTd: { padding: '40px', textAlign: 'center', color: '#94a3b8' },
   deleteTeamBtn: { backgroundColor: '#fef2f2', color: '#dc2626', border: '1px solid #fca5a5', padding: '4px 10px', borderRadius: '4px', fontSize: '0.78rem', cursor: 'pointer', fontWeight: 'bold' },
+  kidsBadge: { display: 'inline-block', backgroundColor: '#dbeafe', color: '#1d4ed8', border: '1px solid #93c5fd', fontSize: '0.72rem', fontWeight: 'bold', padding: '2px 6px', borderRadius: '4px', marginLeft: '6px' },
+  kidsTeamBox: { backgroundColor: '#eff6ff', border: '1px solid #93c5fd', borderRadius: '8px', padding: '10px 12px' },
   under18Badge: { display: 'inline-block', backgroundColor: '#fef3c7', color: '#b45309', fontSize: '0.75rem', fontWeight: 'bold', padding: '2px 6px', borderRadius: '4px', marginLeft: '6px' },
   memberHitBadge: { marginTop: '4px', fontSize: '0.76rem', color: '#1e40af', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '4px', padding: '2px 6px', display: 'inline-block', fontWeight: 'normal' },
   modalOverlay: { position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 },

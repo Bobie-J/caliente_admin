@@ -212,6 +212,7 @@ const EventsPage = () => {
       const leaderName = team.leaderName || '';
       const leaderLid = team.leaderLid || '';
       const tName = team.teamName || team.name || '無題チーム';
+      const kidsTag = team.isKidsTeam ? '[キッズ] ' : '';
 
       const leaderHit =
         !normalizedLeaderKw ||
@@ -233,10 +234,10 @@ const EventsPage = () => {
       if (leaderHit && memberHit) {
         if (normalizedMemberKw && hitMembers.length > 0) {
           matchedInfo.push(
-            `${tName}（代表: ${leaderName || '-'} / メンバー: ${hitMembers.map((m) => m.name).join('、')}）`
+            `${kidsTag}${tName}（代表: ${leaderName || '-'} / メンバー: ${hitMembers.map((m) => m.name).join('、')}）`
           );
         } else {
-          matchedInfo.push(`${tName}（代表: ${leaderName || '-'}）`);
+          matchedInfo.push(`${kidsTag}${tName}（代表: ${leaderName || '-'}）`);
         }
       }
     });
@@ -258,6 +259,20 @@ const EventsPage = () => {
     filterPrefecture !== 'all' ||
     Boolean(normalizedLeaderKw) ||
     Boolean(normalizedMemberKw);
+
+  const renderTeamCountCell = (event) => {
+    const eventTeams = teamsByEvent[event.id];
+    const actualCount = eventTeams ? eventTeams.length : (event.teamCount || 0);
+    const kidsCount = eventTeams ? eventTeams.filter((t) => Boolean(t.isKidsTeam)).length : 0;
+    return (
+      <div>
+        <span>{actualCount}</span>
+        {kidsCount > 0 && (
+          <div style={styles.kidsCountBadge}>うちキッズ {kidsCount}</div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div style={styles.eventsContainer}>
@@ -350,7 +365,6 @@ const EventsPage = () => {
             ) : (
               upcomingEvents.map((event) => {
                 const matchedSummary = getMatchedSummary(event.id);
-                const actualCount = (teamsByEvent[event.id] || []).length;
                 return (
                   <tr key={event.id} onClick={() => handleRowClick(event.id)} style={styles.clickableRow}>
                     <td style={{ ...styles.td, fontWeight: 'bold' }}>
@@ -365,7 +379,7 @@ const EventsPage = () => {
                     <td style={styles.td}>{event.location || '-'}</td>
                     <td style={styles.td}>{formatInstructorsLabel(event)}</td>
                     <td style={styles.td}>{event.isPublic ? '✔' : '-'}</td>
-                    <td style={styles.td}>{teamsByEvent[event.id] ? actualCount : (event.teamCount || 0)}</td>
+                    <td style={styles.td}>{renderTeamCountCell(event)}</td>
                     <td style={styles.td}>{event.eventDate || '-'}</td>
                     <td style={styles.td}>{event.startTime || '-'}</td>
                     <td style={styles.td}>{event.endTime || '-'}</td>
@@ -418,7 +432,6 @@ const EventsPage = () => {
               ) : (
                 pastEvents.map((event) => {
                   const matchedSummary = getMatchedSummary(event.id);
-                  const actualCount = (teamsByEvent[event.id] || []).length;
                   return (
                     <tr key={event.id} onClick={() => handleRowClick(event.id)} style={styles.clickableRow}>
                       <td style={{ ...styles.td, fontWeight: 'bold', color: '#64748b' }}>
@@ -433,7 +446,7 @@ const EventsPage = () => {
                       <td style={styles.td}>{event.location || '-'}</td>
                       <td style={styles.td}>{formatInstructorsLabel(event)}</td>
                       <td style={styles.td}>{event.isPublic ? '✔' : '-'}</td>
-                      <td style={styles.td}>{teamsByEvent[event.id] ? actualCount : (event.teamCount || 0)}</td>
+                      <td style={styles.td}>{renderTeamCountCell(event)}</td>
                       <td style={styles.td}>{event.eventDate || '-'}</td>
                       <td style={styles.td}>{event.startTime || '-'}</td>
                       <td style={styles.td}>{event.endTime || '-'}</td>
@@ -526,7 +539,7 @@ const EventsPage = () => {
                     <input type="number" name="maxMembers" value={formData.maxMembers} onChange={handleChange} min="1" style={styles.input} />
                   </label>
                 </div>
-                <div style={styles.memberNoteText}>※代表者は除く</div>
+                <div style={styles.memberNoteText}>※代表者は除く（キッズチームは自動で+1名枠になります）</div>
               </div>
               <div style={styles.modalActions}>
                 <button type="button" onClick={() => setIsModalOpen(false)} style={styles.cancelBtn}>キャンセル</button>
@@ -553,6 +566,7 @@ const styles = {
   searchInput: { padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#fff', fontSize: '0.9rem', minWidth: '180px' },
   resetBtn: { padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#fff', color: '#475569', fontSize: '0.82rem', fontWeight: 'bold', cursor: 'pointer', marginLeft: 'auto' },
   matchBadgeText: { fontSize: '0.78rem', fontWeight: 'normal', color: '#1e40af', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '4px', padding: '2px 6px', marginTop: '4px', display: 'inline-block', whiteSpace: 'normal' },
+  kidsCountBadge: { fontSize: '0.72rem', fontWeight: 'bold', color: '#1d4ed8', backgroundColor: '#dbeafe', border: '1px solid #93c5fd', borderRadius: '4px', padding: '1px 6px', marginTop: '3px', display: 'inline-block' },
   sectionSubTitle: { fontSize: '1.2rem', fontWeight: 'bold', color: '#334155', marginBottom: '10px' },
   tableWrapper: { background: '#ffffff', borderRadius: '12px', border: '1px solid #cbd5e1', overflowX: 'auto', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' },
   eventsTable: { width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.9rem' },

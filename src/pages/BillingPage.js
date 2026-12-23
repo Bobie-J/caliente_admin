@@ -312,25 +312,34 @@ const BillingPage = () => {
         repData.teams.push(team);
         repData.teamCount += 1;
 
-        const leaderMemberNo =
-          team.leaderMemberNo ||
-          team.memberNo ||
-          (leaderLid && instructorsMap.has(leaderLid) ? instructorsMap.get(leaderLid).memberNo : '') ||
-          '';
-        const leaderIsMember = Boolean(leaderMemberNo);
-
-        if (leaderIsMember) {
-          repData.memberCount += 1;
+        // キッズチームにチェックが入っている場合は代表者を請求に含めない
+        const isKidsTeam = Boolean(team.isKidsTeam);
+        if (isKidsTeam) {
           repData.detailedMembers.push({
             name: `${repName} (代表)`,
-            status: 'ZIN (ZIN No:' + leaderMemberNo + ')'
+            status: 'キッズチーム代表（請求対象外）'
           });
         } else {
-          repData.generalCount += 1;
-          repData.detailedMembers.push({
-            name: `${repName} (代表)`,
-            status: '一般'
-          });
+          const leaderMemberNo =
+            team.leaderMemberNo ||
+            team.memberNo ||
+            (leaderLid && instructorsMap.has(leaderLid) ? instructorsMap.get(leaderLid).memberNo : '') ||
+            '';
+          const leaderIsMember = Boolean(leaderMemberNo);
+
+          if (leaderIsMember) {
+            repData.memberCount += 1;
+            repData.detailedMembers.push({
+              name: `${repName} (代表)`,
+              status: 'ZIN (ZIN No:' + leaderMemberNo + ')'
+            });
+          } else {
+            repData.generalCount += 1;
+            repData.detailedMembers.push({
+              name: `${repName} (代表)`,
+              status: '一般'
+            });
+          }
         }
 
         const members = team.members || [];
@@ -868,7 +877,13 @@ const BillingPage = () => {
                                   <strong>・{m.name}</strong>：
                                   <span
                                     style={{
-                                      color: m.status.includes('ZIN') ? '#2563eb' : m.status.includes('18歳以下') ? '#b45309' : '#475569',
+                                      color: m.status.includes('請求対象外')
+                                        ? '#94a3b8'
+                                        : m.status.includes('ZIN')
+                                          ? '#2563eb'
+                                          : m.status.includes('18歳以下')
+                                            ? '#b45309'
+                                            : '#475569',
                                       fontWeight: 'bold'
                                     }}
                                   >

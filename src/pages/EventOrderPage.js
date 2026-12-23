@@ -101,7 +101,6 @@ const EventOrderPage = () => {
     const clonedSections = (baseVenue.sections || []).map((s) => ({ ...s }));
     const oldVenueName = baseVenue.name;
 
-    // 既存のチームが旧会場に割り当てられていればA会場へ引き継ぎ
     if (oldVenueName) {
       setTeams((prev) =>
         prev.map((t) => (t.venue === oldVenueName ? { ...t, venue: 'A会場' } : t))
@@ -268,6 +267,17 @@ const EventOrderPage = () => {
   const getSongGenre = (title) => {
     const found = songs.find((s) => s.title === title);
     return found?.genre ? `(${found.genre})` : '';
+  };
+
+  const getDisplayMemberCount = (team) => {
+    const memberOnlyCount = Number.isFinite(Number(team.memberCount))
+      ? Number(team.memberCount)
+      : Array.isArray(team.members)
+      ? team.members.length
+      : 0;
+    return team.isKidsTeam
+      ? `${memberOnlyCount}名（代表者外）`
+      : `${memberOnlyCount + 1}名義`;
   };
 
   // ==========================================
@@ -450,7 +460,7 @@ const EventOrderPage = () => {
             <table style={styles.table}>
               <thead>
                 <tr>
-                  <th style={styles.th}>チーム名 / 18歳以下</th>
+                  <th style={styles.th}>チーム名 / キッズ / 18歳以下</th>
                   <th style={styles.th}>代表者 / 要望</th>
                   <th style={styles.th}>希望曲 & 本番曲選択</th>
                   <th style={{ ...styles.th, width: '220px' }}>割り当て会場・部</th>
@@ -472,10 +482,11 @@ const EventOrderPage = () => {
                         <td style={styles.td}>
                           <div style={{ fontWeight: 'bold', fontSize: '0.95rem', color: '#0f172a' }}>
                             {displayTeamName}
+                            {team.isKidsTeam && <span style={styles.kidsBadge}>キッズ</span>}
                             {isU18 && <span style={styles.under18Badge}>⚠️ 18歳以下有</span>}
                           </div>
                           <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
-                            人数: {team.memberCount || 0}名義
+                            人数: {getDisplayMemberCount(team)}
                             <button type="button" onClick={() => toggleMemberExpand(team.id)} style={styles.toggleMemberBtn}>
                               {isExpanded ? 'メンバー隠す▲' : 'メンバー確認▼'}
                             </button>
@@ -615,6 +626,7 @@ const EventOrderPage = () => {
                               <div style={{ flex: 1 }}>
                                 <div style={{ fontWeight: 'bold', fontSize: '0.98rem', color: '#0f172a' }}>
                                   {displayTeamName}
+                                  {team.isKidsTeam && <span style={styles.kidsBadge}>キッズ</span>}
                                   {isU18 && <span style={styles.under18Badge}>⚠️ 18歳以下有</span>}
                                 </div>
 
@@ -635,7 +647,7 @@ const EventOrderPage = () => {
                                 </div>
 
                                 <div style={{ fontSize: '0.8rem', color: '#475569', marginTop: '3px' }}>
-                                  代表: {team.leaderName || '-'} / 人数: {team.memberCount || 0}名義
+                                  代表: {team.leaderName || '-'} / 人数: {getDisplayMemberCount(team)}
                                   <button type="button" onClick={() => toggleMemberExpand(team.id)} style={styles.toggleMemberBtn}>
                                     {isExpanded ? 'メンバー隠す▲' : 'メンバー確認▼'}
                                   </button>
@@ -730,6 +742,7 @@ const styles = {
   orderVenueGroup: { border: '2px solid #cbd5e1', borderRadius: '10px', padding: '16px', marginBottom: '20px', backgroundColor: '#fff' },
   select: { width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.88rem' },
   songSelectMini: { padding: '4px 6px', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.82rem', backgroundColor: '#fff' },
+  kidsBadge: { display: 'inline-block', backgroundColor: '#dbeafe', color: '#1d4ed8', border: '1px solid #93c5fd', fontSize: '0.72rem', fontWeight: 'bold', padding: '2px 6px', borderRadius: '4px', marginLeft: '6px' },
   under18Badge: { display: 'inline-block', backgroundColor: '#fef3c7', color: '#b45309', fontSize: '0.72rem', fontWeight: 'bold', padding: '2px 6px', borderRadius: '4px', marginLeft: '6px' },
   warningBanner: { padding: '12px 16px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', color: '#991b1b', fontSize: '0.9rem', marginBottom: '16px' },
   orderSectionBox: { border: '1px solid #e2e8f0', borderRadius: '8px', padding: '14px', backgroundColor: '#f8fafc', marginTop: '12px' },
